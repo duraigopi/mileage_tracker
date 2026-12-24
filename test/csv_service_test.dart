@@ -147,6 +147,37 @@ not-a-date,08:30,4207.0,Bad date
     });
   });
 
+  group('service reminders', () {
+    test('reminder days and km survive a round trip', () {
+      final parsed = parseCsv(buildCsv(odometer: [], fuel: [], maintenance: [
+        MaintenanceEntry(
+          date: DateTime(2026, 9, 1),
+          category: MaintenanceCategory.oilChange,
+          cost: 450,
+          note: 'Synthetic, 10W-30',
+          reminderDays: 90,
+          reminderKm: 3000,
+        ),
+      ]));
+      expect(parsed.errors, isEmpty);
+      expect(parsed.maintenance.single.reminderDays, 90);
+      expect(parsed.maintenance.single.reminderKm, 3000);
+      expect(parsed.maintenance.single.note, 'Synthetic, 10W-30');
+    });
+
+    test('a backup without reminder columns still imports', () {
+      final parsed = parseCsv('''
+=== MAINTENANCE ===
+Date,Time,Category,Cost,Odometer (km),Note
+01-09-2026,10:00:00,Washing,80.0,,Quick wash
+''');
+      expect(parsed.errors, isEmpty);
+      expect(parsed.maintenance.single.note, 'Quick wash');
+      expect(parsed.maintenance.single.reminderDays, isNull);
+      expect(parsed.maintenance.single.reminderKm, isNull);
+    });
+  });
+
   group('seconds', () {
     test('second-level precision survives a round trip', () {
       final entries = [
@@ -178,6 +209,71 @@ Date,Time,Reading (km),Note
       final parsed = parseCsv(legacy);
       expect(parsed.errors, isEmpty);
       expect(parsed.odometer.single.date, DateTime(2026, 9, 14, 8, 30, 0));
+    });
+  });
+
+  group('files re-saved by a spreadsheet', () {
+    CsvImportData parseRow(String date, String time) =>
+        parseCsv('=== ODOMETER READINGS ===\nDate,Time,Reading (km),Note\n$date,$time,100,\n');
+
+    test('padding commas are ignored', () {
+      final data = parseCsv('=== ODOMETER READINGS ===,,,\nDate,Time,Reading (km),Note\n'
+          '24-12-2026,09:00:00,100,\n,,,\n=== SUMMARY ===,,,\nTotal,5,,\n');
+      expect(data.odometer.single.reading, 100);
+      expect(data.errors, isEmpty);
+    });
+
+    test('other day-first date and time styles are read', () {
+      final expected = DateTime(2026, 12, 5, 21, 5);
+      for (final (date, time) in [
+        ('5/12/2026', '21:05'), ('05.12.2026', '21:05:00'), ('5-12-26', '9:05:00 PM'), ('2026-12-05', '21:05:00'),
+      ]) {
+        final data = parseRow(date, time);
+        expect(data.errors, isEmpty, reason: '$date $time');
+        expect(data.odometer.single.date, expected, reason: '$date $time');
+      }
+    });
+
+    test('impossible dates and times are reported, not guessed', () {
+      for (final (date, time) in [('12-24-2026', '09:00:00'), ('31-02-2026', '09:00:00'), ('24-12-2026', '25:00')]) {
+        final data = parseRow(date, time);
+        expect(data.odometer, isEmpty, reason: '$date $time');
+        expect(data.errors, hasLength(1), reason: '$date $time');
+      }
+    });
+  });
+
+  group('everything is kept', () {
+    final date = DateTime(2026, 12, 24, 7, 55, 12);
+    final created = DateTime(2026, 12, 24, 21, 3, 9);
+
+    test('creation time and exact litres survive a round trip', () {
+      final parsed = parseCsv(buildCsv(
+        odometer: [OdometerEntry(date: date, reading: 1, createdAt: created)],
+        fuel: [
+          FuelEntry(date: date, odometerReading: 1, liters: 500 / 100.8, pricePerLiter: 100.8, totalCost: 500, createdAt: created),
+        ],
+        maintenance: [MaintenanceEntry(date: date, category: 'Other', cost: 1, reminderDays: 5, createdAt: created)],
+      ));
+      expect(parsed.errors, isEmpty);
+      expect(parsed.odometer.single.createdAt, created);
+      expect(parsed.fuel.single.createdAt, created);
+      expect(parsed.fuel.single.liters, 500 / 100.8);
+      expect(parsed.maintenance.single.createdAt, created);
+      expect(parsed.maintenance.single.reminderDays, 5);
+    });
+
+    test('settings survive, whatever characters they hold', () {
+      const settings = {'theme_mode': 'dark', 'entry_note_rules': '[{"note":"A, \\"b\\"\\n"}]', 'entry_days_off': ''};
+      final csv = buildCsv(
+        odometer: [OdometerEntry(date: date, reading: 1)], fuel: [], maintenance: [],
+        app: {'Version': '1.0.0'}, settings: settings, summary: {'Total': '1'},
+      );
+      final parsed = parseCsv(csv);
+      expect(csv, contains('Version,1.0.0'));
+      expect(parsed.settings, settings);
+      expect(parsed.errors, isEmpty);
+      expect(parsed.total, 1);
     });
   });
 }

@@ -31,6 +31,15 @@ double distanceFromPrevious(List<OdometerEntry> entries, OdometerEntry entry) {
   return distance > 0 ? distance : 0;
 }
 
+/// Highest reading recorded at or before [dateTime], or 0 if there is none.
+double highestReadingAsOf(List<OdometerEntry> entries, DateTime dateTime) {
+  var highest = 0.0;
+  for (final e in entries) {
+    if (!e.date.isAfter(dateTime) && e.reading > highest) highest = e.reading;
+  }
+  return highest;
+}
+
 /// The lowest-reading entry dated after [dateTime], or null if there is none.
 ///
 /// A new reading above it would leave that later entry below an earlier one,
@@ -48,4 +57,31 @@ OdometerEntry? lowestEntryAfterIn(
     }
   }
   return lowest;
+}
+
+/// Distance covered from [start] up to (not including) [endExclusive].
+///
+/// Measured from the highest reading before the period, so km ridden between
+/// that reading and the period's first one are counted, and the days of a
+/// period add up to its total. With no earlier reading, the lowest reading in
+/// the period is the starting point.
+double distanceInPeriod(
+  List<OdometerEntry> entries,
+  DateTime start,
+  DateTime endExclusive,
+) {
+  double? highest;
+  double? lowest;
+  double? before;
+  for (final e in entries) {
+    if (e.date.isBefore(start)) {
+      if (before == null || e.reading > before) before = e.reading;
+    } else if (e.date.isBefore(endExclusive)) {
+      if (highest == null || e.reading > highest) highest = e.reading;
+      if (lowest == null || e.reading < lowest) lowest = e.reading;
+    }
+  }
+  if (highest == null) return 0;
+  final distance = highest - (before ?? lowest!);
+  return distance > 0 ? distance : 0;
 }

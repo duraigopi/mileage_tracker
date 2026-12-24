@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import '../providers/bike_provider.dart';
+import '../providers/entry_settings.dart';
 import '../models/odometer_entry.dart';
 import '../models/fuel_entry.dart';
 import '../models/maintenance_entry.dart';
@@ -66,18 +67,25 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   void _nextMonth() {
     final next = DateTime(_currentMonth.year, _currentMonth.month + 1, 1);
-    if (!next.isAfter(DateTime.now())) {
+    if (context.read<EntrySettings>().canViewPeriod(next, lastEntry: context.read<BikeProvider>().lastEntryDate)) {
       _AnimatedListItem.resetAnimation();
       setState(() => _currentMonth = next);
     }
   }
 
   Future<void> _pickMonth() async {
+    final settings = context.read<EntrySettings>();
+    var lastDate = lastCalendarDate(
+      daysOff: settings.daysOff,
+      nextMonthFrom: settings.nextMonthFrom,
+    );
+    final lastEntry = context.read<BikeProvider>().lastEntryDate;
+    if (lastEntry != null && lastEntry.isAfter(lastDate)) lastDate = lastEntry;
     final picked = await showDatePicker(
       context: context,
       initialDate: _currentMonth,
-      firstDate: kFirstEntryDate,
-      lastDate: DateTime.now(),
+      firstDate: _currentMonth.isBefore(kFirstEntryDate) ? _currentMonth : kFirstEntryDate,
+      lastDate: _currentMonth.isAfter(lastDate) ? _currentMonth : lastDate,
       initialDatePickerMode: DatePickerMode.year,
     );
     if (picked != null) {
@@ -101,7 +109,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(Icons.history, size: 64, color: AppColors.of(context).border),
+                Icon(Icons.history, size: 64, color: AppColors.of(context).textHint),
                 const SizedBox(height: 16),
                 Text('No entries yet',
                   style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: AppColors.of(context).textTertiary)),
@@ -114,31 +122,28 @@ class _HistoryScreenState extends State<HistoryScreen> {
           );
         }
 
-        // Filter by month
+        // A note search covers every month; otherwise show the selected one
+        final searching = _searchQuery.isNotEmpty;
         final monthEntries = allEntries.where((e) {
+          if (searching) {
+            final note = e is OdometerEntry
+                ? e.note
+                : e is FuelEntry
+                    ? e.note
+                    : (e as MaintenanceEntry).note;
+            return (note ?? '').toLowerCase().contains(_searchQuery.toLowerCase());
+          }
           final date = e is OdometerEntry ? e.date : e is FuelEntry ? e.date : (e as MaintenanceEntry).date;
           return !date.isBefore(_currentMonth) && !date.isAfter(_monthEnd);
         }).toList();
 
         // Apply type filter
-        final typeFiltered = _filter == 0
+        final entries = _filter == 0
             ? monthEntries
             : monthEntries.where((e) {
                 if (_filter == 1) return e is OdometerEntry;
                 if (_filter == 2) return e is FuelEntry;
                 return e is MaintenanceEntry;
-              }).toList();
-
-        // Apply note search
-        final entries = _searchQuery.isEmpty
-            ? typeFiltered
-            : typeFiltered.where((e) {
-                final note = e is OdometerEntry
-                    ? e.note
-                    : e is FuelEntry
-                        ? e.note
-                        : (e as MaintenanceEntry).note;
-                return (note ?? '').toLowerCase().contains(_searchQuery.toLowerCase());
               }).toList();
 
         // Group entries by date
@@ -160,7 +165,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   autofocus: true,
                   onChanged: (value) => setState(() => _searchQuery = value),
                   decoration: InputDecoration(
-                    hintText: 'Search notes',
+                    hintText: 'Search notes in all months',
                     prefixIcon: const Icon(Icons.search, size: 20),
                     isDense: true,
                     contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -174,14 +179,15 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     ),
                     focusedBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
-                      borderSide: const BorderSide(color: Color(0xFF1B5E20), width: 2),
+                      borderSide: BorderSide(color: AppColors.of(context).accent, width: 2),
                     ),
                   ),
                 ),
               ),
 
             // Month navigation
-            Container(
+            if (!searching)
+              Container(
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
               margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               decoration: BoxDecoration(
@@ -326,7 +332,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       Column(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
-                          Text(
+                          // Meaningless when the filter hides the day's readings
+                          if (dateEntries.any((e) => e is OdometerEntry))
+                            Text(
                             '${_getDayDistance(dateEntries, provider).toStringAsFixed(1)} km',
                             style: TextStyle(
                               fontSize: 13,
@@ -395,7 +403,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 ? [BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 4)]
                 : null,
           ),
-          child: Row(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Text(
@@ -416,6 +426,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
               ),
             ],
           ),
+          ),
         ),
       ),
     );
@@ -434,10 +445,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.only(right: 20),
         decoration: BoxDecoration(
-          color: Colors.red.shade50,
+          color: AppColors.of(context).errorBg,
           borderRadius: BorderRadius.circular(16),
         ),
-        child: const Icon(Icons.delete_outline, color: Colors.red),
+        child: Icon(Icons.delete_outline, color: AppColors.of(context).ink(Colors.red)),
       ),
       confirmDismiss: (_) => _confirmDelete(context, 'odometer reading'),
       onDismissed: (_) => provider.deleteOdometerEntry(entry.id!),
@@ -451,16 +462,18 @@ class _HistoryScreenState extends State<HistoryScreen> {
             color: const Color(0xFF2196F3).withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(12),
           ),
-          child: const Icon(Icons.speed, color: Color(0xFF2196F3), size: 22),
+          child: Icon(Icons.speed, color: AppColors.of(context).ink(const Color(0xFF2196F3)), size: 22),
         ),
-        title: Row(
+        title: Wrap(
+          spacing: 8,
+          runSpacing: 2,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(
               '${NumberFormat('#,##0.0').format(entry.reading)} km',
               style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
             ),
-            if (rideDistance > 0) ...[
-              const SizedBox(width: 8),
+            if (rideDistance > 0)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
@@ -469,10 +482,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 ),
                 child: Text(
                   '+${rideDistance.toStringAsFixed(1)} km',
-                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF388E3C)),
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.of(context).ink(const Color(0xFF388E3C))),
                 ),
               ),
-            ],
           ],
         ),
         subtitle: Text(
@@ -489,7 +501,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
               style: TextStyle(fontSize: 12, color: AppColors.of(context).textHint),
             ),
             const SizedBox(width: 4),
-            Icon(Icons.edit_outlined, size: 16, color: AppColors.of(context).border),
+            Icon(Icons.edit_outlined, size: 16, color: AppColors.of(context).textHint),
           ],
         ),
       ),
@@ -504,10 +516,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.only(right: 20),
         decoration: BoxDecoration(
-          color: Colors.red.shade50,
+          color: AppColors.of(context).errorBg,
           borderRadius: BorderRadius.circular(16),
         ),
-        child: const Icon(Icons.delete_outline, color: Colors.red),
+        child: Icon(Icons.delete_outline, color: AppColors.of(context).ink(Colors.red)),
       ),
       confirmDismiss: (_) => _confirmDelete(context, 'fuel entry'),
       onDismissed: (_) => provider.deleteFuelEntry(entry.id!),
@@ -521,7 +533,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
             color: const Color(0xFFFF6D00).withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(12),
           ),
-          child: const Icon(Icons.local_gas_station, color: Color(0xFFFF6D00), size: 22),
+          child: Icon(Icons.local_gas_station, color: AppColors.of(context).ink(const Color(0xFFFF6D00)), size: 22),
         ),
         title: Text(
           '${entry.liters.toStringAsFixed(2)} L  •  ₹${entry.totalCost.toStringAsFixed(0)}',
@@ -532,9 +544,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
           children: [
             Icon(Icons.speed, size: 12, color: AppColors.of(context).textHint),
             const SizedBox(width: 4),
-            Text(
-              '${NumberFormat('#,##0.0').format(entry.odometerReading)} km',
-              style: TextStyle(fontSize: 12, color: AppColors.of(context).textTertiary),
+            Flexible(
+              child: Text(
+                '${NumberFormat('#,##0.0').format(entry.odometerReading)} km',
+                style: TextStyle(fontSize: 12, color: AppColors.of(context).textTertiary),
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
             if (entry.note != null && entry.note!.isNotEmpty) ...[
               Text('  •  ', style: TextStyle(color: AppColors.of(context).textHint)),
@@ -567,7 +582,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
               ],
             ),
             const SizedBox(width: 4),
-            Icon(Icons.edit_outlined, size: 16, color: AppColors.of(context).border),
+            Icon(Icons.edit_outlined, size: 16, color: AppColors.of(context).textHint),
           ],
         ),
       ),
@@ -575,25 +590,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 
   double _getDayDistance(List<dynamic> dayEntries, BikeProvider provider) {
-    final odoEntries = dayEntries.whereType<OdometerEntry>().toList();
+    final odoEntries = dayEntries.whereType<OdometerEntry>();
     if (odoEntries.isEmpty) return 0;
 
-    final readings = odoEntries.map((e) => e.reading).toList();
-    final dayMax = readings.reduce((a, b) => a > b ? a : b);
-    final dayMin = readings.reduce((a, b) => a < b ? a : b);
-
-    if (dayMax == dayMin) {
-      // Single reading — compare with previous day's latest
-      final date = odoEntries.first.date;
-      final dayStart = DateTime(date.year, date.month, date.day);
-      final prevEntries = provider.odometerEntries
-          .where((e) => e.date.isBefore(dayStart))
-          .toList();
-      if (prevEntries.isEmpty) return 0;
-      final prevMax = prevEntries.map((e) => e.reading).reduce((a, b) => a > b ? a : b);
-      return dayMax - prevMax;
-    }
-    return dayMax - dayMin;
+    final date = odoEntries.first.date;
+    return provider.getDistanceForRange(DateTime(date.year, date.month, date.day), date);
   }
 
   void _editOdometerEntry(BuildContext context, OdometerEntry entry) {
@@ -638,7 +639,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       'Other': Icons.more_horiz,
     };
 
-    final color = categoryColors[entry.category] ?? const Color(0xFF757575);
+    final color = AppColors.of(context).ink(categoryColors[entry.category] ?? const Color(0xFF757575));
     final icon = categoryIcons[entry.category] ?? Icons.build;
 
     return Dismissible(
@@ -648,10 +649,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
         alignment: Alignment.centerRight,
         padding: const EdgeInsets.only(right: 20),
         decoration: BoxDecoration(
-          color: Colors.red.shade50,
+          color: AppColors.of(context).errorBg,
           borderRadius: BorderRadius.circular(16),
         ),
-        child: const Icon(Icons.delete_outline, color: Colors.red),
+        child: Icon(Icons.delete_outline, color: AppColors.of(context).ink(Colors.red)),
       ),
       confirmDismiss: (_) => _confirmDelete(context, 'maintenance entry'),
       onDismissed: (_) => provider.deleteMaintenanceEntry(entry.id!),
@@ -686,7 +687,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
               style: TextStyle(fontSize: 12, color: AppColors.of(context).textHint),
             ),
             const SizedBox(width: 4),
-            Icon(Icons.edit_outlined, size: 16, color: AppColors.of(context).border),
+            Icon(Icons.edit_outlined, size: 16, color: AppColors.of(context).textHint),
           ],
         ),
       ),
@@ -720,7 +721,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
+            style: TextButton.styleFrom(foregroundColor: AppColors.of(context).ink(Colors.red)),
             child: const Text('Delete'),
           ),
         ],

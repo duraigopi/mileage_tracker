@@ -1,10 +1,14 @@
+import 'dart:math' show min;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:intl/intl.dart';
 import '../providers/bike_provider.dart';
+import '../providers/entry_settings.dart';
 import '../models/fuel_entry.dart';
 import '../utils/app_colors.dart';
+import '../utils/odometer_input.dart';
 import '../widgets/tile_card.dart';
 import '../widgets/scroll_animated.dart';
 import '../widgets/animated_number.dart';
@@ -110,7 +114,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     final next = _periodType == 0
         ? _currentPeriodStart.add(const Duration(days: 7))
         : DateTime(_currentPeriodStart.year, _currentPeriodStart.month + 1, 1);
-    if (!next.isAfter(DateTime.now())) {
+    if (context.read<EntrySettings>().canViewPeriod(next, lastEntry: context.read<BikeProvider>().lastEntryDate)) {
       setState(() => _currentPeriodStart = next);
       _triggerChartAnimation();
     }
@@ -244,7 +248,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           padding: const EdgeInsets.symmetric(vertical: 8),
           decoration: BoxDecoration(
             color: isSelected
-                ? (Theme.of(context).brightness == Brightness.dark ? const Color(0xFF388E3C) : const Color(0xFF1B5E20))
+                ? (Theme.of(context).brightness == Brightness.dark ? const Color(0xFF2E7D32) : const Color(0xFF1B5E20))
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(12),
           ),
@@ -315,7 +319,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
   Widget _buildChart(BikeProvider provider) {
     return Container(
-      height: 220,
+      // Grows with the user's text size so the figures still fit
+      height: MediaQuery.textScalerOf(context).scale(220).clamp(220, 400),
       padding: const EdgeInsets.fromLTRB(12, 24, 12, 12),
       decoration: BoxDecoration(
         color: Theme.of(context).cardColor,
@@ -334,12 +339,16 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
   Widget _buildDistanceChart(BikeProvider provider) {
     final dailyDistances = provider.getDailyDistancesForRange(_currentPeriodStart, _periodEnd);
-    final entries = dailyDistances.entries.toList();
+    // Limited to what a meter can show: a mistyped reading far beyond it would
+    // send the chart into an endless loop placing its axis labels
+    final entries = [
+      for (final e in dailyDistances.entries) MapEntry(e.key, min(e.value, kMaxOdometer)),
+    ];
 
     if (entries.every((e) => e.value == 0)) {
-      return const Center(
+      return Center(
         child: Text('No ride data for this period.',
-            textAlign: TextAlign.center, style: TextStyle(color: Colors.grey)),
+            textAlign: TextAlign.center, style: TextStyle(color: AppColors.of(context).textTertiary)),
       );
     }
 
@@ -427,9 +436,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     final overallMileage = provider.averageMileage;
 
     if (liters <= 0 || distance <= 0) {
-      return const Center(
+      return Center(
         child: Text('No fuel data for this period.\nAdd fuel entries to see mileage.',
-            textAlign: TextAlign.center, style: TextStyle(color: Colors.grey)),
+            textAlign: TextAlign.center, style: TextStyle(color: AppColors.of(context).textTertiary)),
       );
     }
 
@@ -448,11 +457,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             AnimatedNumber(
               key: ValueKey('big_mileage_$mileage'),
               value: mileage!,
-              style: const TextStyle(fontSize: 38, fontWeight: FontWeight.bold, color: Color(0xFFFF6D00)),
+              style: TextStyle(fontSize: 38, fontWeight: FontWeight.bold, color: AppColors.of(context).ink(const Color(0xFFFF6D00))),
             ),
-            const Padding(
+            Padding(
               padding: EdgeInsets.only(bottom: 5),
-              child: Text(' km/l', style: TextStyle(fontSize: 14, color: Color(0xFFFF6D00), fontWeight: FontWeight.w500)),
+              child: Text(' km/l', style: TextStyle(fontSize: 14, color: AppColors.of(context).ink(const Color(0xFFFF6D00)), fontWeight: FontWeight.w500)),
             ),
           ],
         ),
@@ -461,7 +470,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           style: TextStyle(fontSize: 10, color: AppColors.of(context).textHint),
         ),
         const SizedBox(height: 10),
-        Row(
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             _animMileageStat('Distance', distance, ' km', const Color(0xFF1B5E20)),
@@ -472,6 +483,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
               _animMileageStat('Overall', overallMileage, ' km/l', const Color(0xFF2196F3)),
             ],
           ],
+        ),
         ),
         if (overallMileage != null) ...[
           const SizedBox(height: 8),
@@ -485,6 +497,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   }
 
   Widget _animMileageStat(String label, double value, String suffix, Color color, {int decimals = 1}) {
+    color = AppColors.of(context).ink(color);
     return Column(
       children: [
         AnimatedNumber(key: ValueKey('mileage_${label}_$value'), value: value, suffix: suffix, decimals: decimals,
@@ -500,9 +513,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     final total = fuelSpent + maintSpent;
 
     if (total == 0) {
-      return const Center(
+      return Center(
         child: Text('No expenses for this period.',
-            textAlign: TextAlign.center, style: TextStyle(color: Colors.grey)),
+            textAlign: TextAlign.center, style: TextStyle(color: AppColors.of(context).textTertiary)),
       );
     }
 
@@ -524,7 +537,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                       color: const Color(0xFFFF6D00),
                       radius: _chartAnimating ? 0 : 40,
                       title: '${(fuelSpent / total * 100).toStringAsFixed(0)}%',
-                      titleStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white),
+                      titleStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black87),
                     ),
                   if (maintSpent > 0)
                     PieChartSectionData(
@@ -545,11 +558,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           children: [
             _buildLegendItem('Fuel', fuelSpent, const Color(0xFFFF6D00)),
             const SizedBox(height: 12),
-            _buildLegendItem('Maintenance', maintSpent, const Color(0xFF7B1FA2)),
+            _buildLegendItem('Maintenance', maintSpent, const Color(0xFF9C27B0)),
             const SizedBox(height: 16),
             Text('Total', style: TextStyle(fontSize: 12, color: AppColors.of(context).textTertiary)),
             AnimatedNumber(key: ValueKey('exp_total_$total'), value: total, prefix: '₹', decimals: 0, useCommas: true,
-                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFFD32F2F))),
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.of(context).ink(const Color(0xFFD32F2F)))),
           ],
         ),
       ],
@@ -557,6 +570,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   }
 
   Widget _buildLegendItem(String label, double value, Color color) {
+    color = AppColors.of(context).ink(color);
     return Row(
       children: [
         Container(width: 12, height: 12, decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(3))),
@@ -735,6 +749,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   }
 
   Widget _buildSummaryRow(String label, String value, Color color) {
+    color = AppColors.of(context).ink(color);
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -745,18 +760,22 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   }
 
   Widget _animSummaryRow(String label, double value, String suffix, Color color, {String prefix = '', int decimals = 1}) {
+    color = AppColors.of(context).ink(color);
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         Text(label, style: TextStyle(fontSize: 14, color: AppColors.of(context).textSecondary)),
-        AnimatedNumber(
-          key: ValueKey('${_selectedTab}_${_periodType}_${label}_$value'),
-          value: value,
-          prefix: prefix,
-          suffix: suffix,
-          decimals: decimals,
-          useCommas: true,
-          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: color),
+        const SizedBox(width: 12),
+        Flexible(
+          child: AnimatedNumber(
+            key: ValueKey('${_selectedTab}_${_periodType}_${label}_$value'),
+            value: value,
+            prefix: prefix,
+            suffix: suffix,
+            decimals: decimals,
+            useCommas: true,
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: color),
+          ),
         ),
       ],
     );
@@ -779,7 +798,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 children: [
                   Text('Current', style: TextStyle(fontSize: 12, color: AppColors.of(context).textTertiary)),
                   AnimatedNumber(key: ValueKey('cmp_cur_$current'), value: current, suffix: ' km',
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Color(0xFF1B5E20))),
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: AppColors.of(context).ink(const Color(0xFF1B5E20)))),
                 ],
               ),
             ),
@@ -803,11 +822,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(isUp ? Icons.arrow_upward : Icons.arrow_downward,
-                      size: 14, color: isUp ? Colors.green : Colors.red),
+                      size: 14, color: AppColors.of(context).ink(isUp ? Colors.green : Colors.red)),
                   const SizedBox(width: 2),
                   AnimatedNumber(key: ValueKey('cmp_pct_$diffPercent'), value: diffPercent.abs(), suffix: '%', decimals: 0,
                       style: TextStyle(
-                          fontSize: 13, fontWeight: FontWeight.w700, color: isUp ? Colors.green : Colors.red)),
+                          fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.of(context).ink(isUp ? Colors.green : Colors.red))),
                 ],
               ),
             ),
@@ -824,13 +843,13 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       margin: const EdgeInsets.only(bottom: 16),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: const Color(0xFFFFF3E0),
+        color: AppColors.of(context).reminderBg,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFFFCC02)),
+        border: Border.all(color: AppColors.of(context).reminderBorder),
       ),
       child: Row(
         children: [
-          const Icon(Icons.warning_amber_rounded, color: Color(0xFFE65100), size: 22),
+          Icon(Icons.warning_amber_rounded, color: AppColors.of(context).reminderText, size: 22),
           const SizedBox(width: 12),
           Expanded(
             child: Text(
@@ -838,7 +857,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 '${days}d ago',
                 if (km != null) '${km.toStringAsFixed(0)} km',
               ].join(' • ')}',
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFFE65100)),
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.of(context).reminderText),
             ),
           ),
         ],
@@ -865,7 +884,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 color: const Color(0xFF388E3C).withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: const Icon(Icons.emoji_events, color: Color(0xFF388E3C), size: 20),
+              child: Icon(Icons.emoji_events, color: AppColors.of(context).ink(const Color(0xFF388E3C)), size: 20),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -875,8 +894,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                   Text('Best Day', style: TextStyle(fontSize: 12, color: AppColors.of(context).textTertiary)),
                   Row(
                     children: [
-                      AnimatedNumber(key: ValueKey('best_${bestDay.value}'), value: bestDay.value, suffix: ' km', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFF388E3C))),
-                      Text(' on ${DateFormat('MMM dd').format(bestDay.key)}', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFF388E3C))),
+                      Flexible(child: AnimatedNumber(key: ValueKey('best_${bestDay.value}'), value: bestDay.value, suffix: ' km', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.of(context).ink(const Color(0xFF388E3C))))),
+                      Text(' on ${DateFormat('MMM dd').format(bestDay.key)}', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.of(context).ink(const Color(0xFF388E3C)))),
                     ],
                   ),
                 ],
@@ -903,7 +922,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 Row(
                   children: [
                     Icon(Icons.local_fire_department,
-                        size: 18, color: currentStreak > 0 ? const Color(0xFFFF6D00) : AppColors.of(context).border),
+                        size: 18, color: currentStreak > 0 ? AppColors.of(context).ink(const Color(0xFFFF6D00)) : AppColors.of(context).textHint),
                     const SizedBox(width: 4),
                     AnimatedNumber(
                       key: ValueKey('streak_cur_$currentStreak'),
@@ -913,7 +932,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w700,
-                        color: currentStreak > 0 ? const Color(0xFFFF6D00) : AppColors.of(context).textHint,
+                        color: currentStreak > 0 ? AppColors.of(context).ink(const Color(0xFFFF6D00)) : AppColors.of(context).textHint,
                       ),
                     ),
                   ],
@@ -928,14 +947,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 Text('Longest Streak', style: TextStyle(fontSize: 12, color: AppColors.of(context).textTertiary)),
                 Row(
                   children: [
-                    const Icon(Icons.military_tech, size: 18, color: Color(0xFFFFA000)),
+                    Icon(Icons.military_tech, size: 18, color: AppColors.of(context).ink(const Color(0xFFFFA000))),
                     const SizedBox(width: 4),
                     AnimatedNumber(
                       key: ValueKey('streak_long_$longestStreak'),
                       value: longestStreak.toDouble(),
                       suffix: ' days',
                       decimals: 0,
-                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: Color(0xFFFFA000)),
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.of(context).ink(const Color(0xFFFFA000))),
                     ),
                   ],
                 ),
@@ -993,7 +1012,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           color: const Color(0xFFFF6D00).withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(12),
         ),
-        child: const Icon(Icons.local_gas_station, color: Color(0xFFFF6D00), size: 22),
+        child: Icon(Icons.local_gas_station, color: AppColors.of(context).ink(const Color(0xFFFF6D00)), size: 22),
       ),
       title: Text('${entry.liters.toStringAsFixed(2)} L  •  ₹${entry.totalCost.toStringAsFixed(0)}',
           style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
@@ -1006,7 +1025,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           Text(DateFormat('MMM dd').format(entry.date),
               style: TextStyle(fontSize: 12, color: AppColors.of(context).textHint)),
           const SizedBox(width: 4),
-          Icon(Icons.edit_outlined, size: 14, color: AppColors.of(context).border),
+          Icon(Icons.edit_outlined, size: 14, color: AppColors.of(context).textHint),
         ],
       ),
     );

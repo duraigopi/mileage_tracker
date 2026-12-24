@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 class AnimatedNumber extends StatefulWidget {
   final double value;
@@ -78,6 +79,11 @@ class AnimatedNumberState extends State<AnimatedNumber>
 
   void checkVisibility() {
     if (_started || !mounted) return;
+    // Scrolling can report in the middle of layout, when positions are unknown
+    if (SchedulerBinding.instance.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => checkVisibility());
+      return;
+    }
     final box = context.findRenderObject() as RenderBox?;
     if (box == null || !box.attached) return;
 
@@ -97,7 +103,8 @@ class AnimatedNumberState extends State<AnimatedNumber>
         RegExp(r'(\d)(?=(\d{3})+(?!\d))'),
         (m) => '${m[1]},',
       );
-      return widget.decimals > 0 ? '$intPart.${parts[1]}' : intPart;
+      // From 1e21 on, toStringAsFixed gives "1e+21", which has no decimals
+      return parts.length > 1 ? '$intPart.${parts[1]}' : intPart;
     }
     return val.toStringAsFixed(widget.decimals);
   }

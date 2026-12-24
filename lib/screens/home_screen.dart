@@ -7,9 +7,11 @@ import '../models/fuel_entry.dart';
 import '../models/maintenance_entry.dart';
 import '../utils/app_colors.dart';
 import '../widgets/tile_card.dart';
+import 'settings_screen.dart';
 import '../utils/entry_date.dart';
 import '../widgets/scroll_animated.dart';
 import '../widgets/animated_number.dart';
+import '../widgets/going_away.dart';
 import '../widgets/add_odometer_sheet.dart';
 import '../widgets/add_fuel_sheet.dart';
 import '../widgets/add_maintenance_sheet.dart';
@@ -67,12 +69,12 @@ class _HomeScreenState extends State<HomeScreen> {
           return const Center(child: CircularProgressIndicator());
         }
 
-        if (provider.odometerEntries.isEmpty && provider.fuelEntries.isEmpty) {
+        if (provider.allEntriesSorted.isEmpty) {
           return Center(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(Icons.two_wheeler, size: 72, color: AppColors.of(context).border),
+                Icon(Icons.two_wheeler, size: 72, color: AppColors.of(context).textHint),
                 const SizedBox(height: 16),
                 Text('Welcome to Bike Tracker',
                     style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: AppColors.of(context).textSecondary)),
@@ -96,6 +98,11 @@ class _HomeScreenState extends State<HomeScreen> {
               // Current Odometer Card
               _animated(0, _buildOdometerCard(provider)),
               const SizedBox(height: 16),
+
+              if (provider.shouldRemindBackup) ...[
+                _buildBackupReminder(provider),
+                const SizedBox(height: 16),
+              ],
 
               // Service Reminders
               if (provider.dueReminders.isNotEmpty) ...[
@@ -205,7 +212,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         if (widget.onViewAllHistory != null)
                           TextButton(
                             onPressed: widget.onViewAllHistory,
-                            child: const Text('View All', style: TextStyle(fontSize: 13, color: Color(0xFF1B5E20))),
+                            child: Text('View All', style: TextStyle(fontSize: 13, color: AppColors.of(context).accent)),
                           ),
                       ],
                     ),
@@ -231,10 +238,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (todayEntries.isEmpty) return const SizedBox();
 
-    todayEntries.sort((a, b) => a.date.compareTo(b.date));
-    final startReading = todayEntries.first.reading;
-    final endReading = todayEntries.last.reading;
-    final distance = endReading - startReading;
+    // Start is where the previous day left off, so this always agrees with
+    // the Today distance
+    final distance = provider.todayDistance;
+    final endReading = todayEntries.map((e) => e.reading).reduce((a, b) => a > b ? a : b);
+    final startReading = endReading - distance;
 
     return Column(
       children: [
@@ -282,6 +290,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildTodayAnimStat(String label, double value, IconData icon, Color color) {
+    color = AppColors.of(context).ink(color);
     return Column(
       children: [
         Icon(icon, size: 18, color: color),
@@ -311,6 +320,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildAnimatedStatCard(String title, double value, String unit, IconData icon, Color color) {
+    color = AppColors.of(context).ink(color);
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -360,7 +370,7 @@ class _HomeScreenState extends State<HomeScreen> {
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [Color(0xFF1B5E20), Color(0xFF388E3C)],
+          colors: [Color(0xFF1B5E20), Color(0xFF2E7D32)],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
@@ -380,25 +390,29 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               const Icon(Icons.speed, color: Colors.white70, size: 20),
               const SizedBox(width: 8),
-              const Text(
-                'Current Odometer',
-                style: TextStyle(
-                  color: Colors.white70,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
+              const Expanded(
+                child: Text(
+                  'Current Odometer',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Color(0xE6FFFFFF),
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
               ),
-              const Spacer(),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.2),
+                  color: Colors.white.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Text(
-                  provider.odometerEntries.isNotEmpty
-                      ? DateFormat('MMM dd').format(provider.odometerEntries.first.date)
-                      : '--',
+                  // An advance entry is not a reading taken yet
+                  switch (provider.odometerEntries.where((e) => !isAdvanceEntryDate(e.date)).firstOrNull) {
+                    final last? => DateFormat('MMM dd').format(last.date),
+                    null => '--',
+                  },
                   style: const TextStyle(color: Colors.white, fontSize: 12),
                 ),
               ),
@@ -418,29 +432,42 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(height: 16),
           Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              AnimatedNumber(
-                value: provider.currentOdometer,
-                decimals: 1,
-                useCommas: true,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 36,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const Padding(
-                padding: EdgeInsets.only(bottom: 6, left: 4),
-                child: Text(
-                  'km',
-                  style: TextStyle(
-                    color: Colors.white70,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w500,
+              // Shrinks a reading too long for the card
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      AnimatedNumber(
+                        value: provider.currentOdometer,
+                        decimals: 1,
+                        useCommas: true,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 36,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 6, left: 4),
+                        child: Text(
+                          'km',
+                          style: TextStyle(
+                            color: Color(0xE6FFFFFF),
+                            fontSize: 16,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
+              const SizedBox(width: 8),
+              const GoingAwayButton(),
             ],
           ),
           if (provider.todayDistance > 0) ...[
@@ -449,15 +476,18 @@ class _HomeScreenState extends State<HomeScreen> {
               children: [
                 const Icon(Icons.arrow_upward, color: Colors.greenAccent, size: 16),
                 const SizedBox(width: 4),
-                AnimatedNumber(
-                  value: provider.todayDistance,
-                  suffix: ' km today',
-                  decimals: 1,
-                  style: const TextStyle(color: Colors.greenAccent, fontSize: 13),
+                Flexible(
+                  child: AnimatedNumber(
+                    value: provider.todayDistance,
+                    suffix: ' km today',
+                    decimals: 1,
+                    style: const TextStyle(color: Colors.greenAccent, fontSize: 13),
+                  ),
                 ),
               ],
             ),
           ],
+          PlannedReturn(onEdit: _editOdometerEntry),
         ],
       ),
     );
@@ -527,6 +557,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildAnimFuelStat(String label, double value, String suffix, IconData icon, Color color, {String prefix = '', int decimals = 1}) {
+    color = AppColors.of(context).ink(color);
     return Expanded(
       child: Row(
         children: [
@@ -584,6 +615,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildAnimatedCostRow(String label, double value, String prefix, int decimals, Color color, IconData icon) {
+    color = AppColors.of(context).ink(color);
     return Row(
       children: [
         Container(
@@ -596,13 +628,19 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         const SizedBox(width: 14),
         Text(label, style: TextStyle(fontSize: 14, color: AppColors.of(context).textSecondary, fontWeight: FontWeight.w500)),
-        const Spacer(),
-        AnimatedNumber(
-          value: value,
-          prefix: prefix,
-          decimals: decimals,
-          useCommas: true,
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color),
+        const SizedBox(width: 12),
+        Expanded(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerRight,
+            child: AnimatedNumber(
+              value: value,
+              prefix: prefix,
+              decimals: decimals,
+              useCommas: true,
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color),
+            ),
+          ),
         ),
       ],
     );
@@ -633,8 +671,8 @@ class _HomeScreenState extends State<HomeScreen> {
           _buildAnimatedCostRow('Total Maintenance', provider.totalMaintenanceCost, '₹', 0, const Color(0xFF7B1FA2), Icons.build),
           if (sorted.isNotEmpty) ...[
             const Divider(height: 20),
-            ...sorted.take(4).map((e) {
-              final color = categoryColors[e.key] ?? const Color(0xFF757575);
+            ...sorted.map((e) {
+              final color = AppColors.of(context).ink(categoryColors[e.key] ?? const Color(0xFF757575));
               return Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Row(
@@ -670,9 +708,9 @@ class _HomeScreenState extends State<HomeScreen> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFFFFF3E0),
+        color: AppColors.of(context).reminderBg,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFFFCC02)),
+        border: Border.all(color: AppColors.of(context).reminderBorder),
       ),
       child: Row(
         children: [
@@ -682,14 +720,14 @@ class _HomeScreenState extends State<HomeScreen> {
               color: const Color(0xFFFF6D00).withValues(alpha: 0.15),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: const Icon(Icons.warning_amber_rounded, color: Color(0xFFE65100), size: 24),
+            child: Icon(Icons.warning_amber_rounded, color: AppColors.of(context).reminderText, size: 24),
           ),
           const SizedBox(width: 14),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('${reminder.category} Due', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: Color(0xFFE65100))),
+                Text('${reminder.category} Due', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.of(context).reminderText)),
                 const SizedBox(height: 4),
                 Text(
                   [
@@ -702,6 +740,27 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildBackupReminder(BikeProvider provider) {
+    return TileCard(
+      child: ListTile(
+        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen())),
+        leading: Icon(Icons.backup_outlined, color: AppColors.of(context).ink(const Color(0xFFFF6D00))),
+        title: const Text('Back up your data', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+        subtitle: Text(
+          provider.lastBackupAt == null
+              ? 'You have no backup yet. Export one from Settings.'
+              : 'Your last backup was ${DateFormat('MMM dd, yyyy').format(provider.lastBackupAt!)}.',
+          style: TextStyle(fontSize: 12, color: AppColors.of(context).textSecondary),
+        ),
+        trailing: IconButton(
+          icon: const Icon(Icons.close, size: 18),
+          tooltip: 'Not now',
+          onPressed: provider.dismissBackupReminder,
+        ),
       ),
     );
   }
@@ -744,7 +803,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     child: _AnimatedProgressBar(
                       ratio: ratio,
                       color: e.value > 0 ? const Color(0xFFFF6D00) : AppColors.of(context).border,
-                      bgColor: AppColors.of(context).divider,
+                      bgColor: AppColors.of(context).progressBg,
                     ),
                   ),
                 ),
@@ -830,7 +889,7 @@ class _HomeScreenState extends State<HomeScreen> {
           color: const Color(0xFF2196F3).withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(10),
         ),
-        child: const Icon(Icons.speed, color: Color(0xFF2196F3), size: 22),
+        child: Icon(Icons.speed, color: AppColors.of(context).ink(const Color(0xFF2196F3)), size: 22),
       ),
       title: Text(
         '${NumberFormat('#,##0.0').format(entry.reading)} km',
@@ -848,7 +907,7 @@ class _HomeScreenState extends State<HomeScreen> {
             style: TextStyle(fontSize: 11, color: AppColors.of(context).textHint),
           ),
           const SizedBox(width: 4),
-          Icon(Icons.edit_outlined, size: 14, color: AppColors.of(context).border),
+          Icon(Icons.edit_outlined, size: 14, color: AppColors.of(context).textHint),
         ],
       ),
     );
@@ -881,7 +940,7 @@ class _HomeScreenState extends State<HomeScreen> {
           color: const Color(0xFFFF6D00).withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(10),
         ),
-        child: const Icon(Icons.local_gas_station, color: Color(0xFFFF6D00), size: 22),
+        child: Icon(Icons.local_gas_station, color: AppColors.of(context).ink(const Color(0xFFFF6D00)), size: 22),
       ),
       title: Text(
         '${entry.liters.toStringAsFixed(2)} L  •  ₹${entry.totalCost.toStringAsFixed(0)}',
@@ -889,9 +948,12 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       subtitle: Row(
         children: [
-          Text(
-            'at ${NumberFormat('#,##0.0').format(entry.odometerReading)} km',
-            style: TextStyle(fontSize: 12, color: AppColors.of(context).textTertiary),
+          Flexible(
+            child: Text(
+              'at ${NumberFormat('#,##0.0').format(entry.odometerReading)} km',
+              style: TextStyle(fontSize: 12, color: AppColors.of(context).textTertiary),
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
           if (priceArrow != null) ...[
             const SizedBox(width: 6),
@@ -912,7 +974,7 @@ class _HomeScreenState extends State<HomeScreen> {
             style: TextStyle(fontSize: 11, color: AppColors.of(context).textHint),
           ),
           const SizedBox(width: 4),
-          Icon(Icons.edit_outlined, size: 14, color: AppColors.of(context).border),
+          Icon(Icons.edit_outlined, size: 14, color: AppColors.of(context).textHint),
         ],
       ),
     );
@@ -928,7 +990,7 @@ class _HomeScreenState extends State<HomeScreen> {
           color: const Color(0xFF7B1FA2).withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(10),
         ),
-        child: const Icon(Icons.build, color: Color(0xFF7B1FA2), size: 22),
+        child: Icon(Icons.build, color: AppColors.of(context).ink(const Color(0xFF7B1FA2)), size: 22),
       ),
       title: Text(
         '${entry.category}  •  ₹${entry.cost.toStringAsFixed(0)}',
@@ -946,7 +1008,7 @@ class _HomeScreenState extends State<HomeScreen> {
             style: TextStyle(fontSize: 11, color: AppColors.of(context).textHint),
           ),
           const SizedBox(width: 4),
-          Icon(Icons.edit_outlined, size: 14, color: AppColors.of(context).border),
+          Icon(Icons.edit_outlined, size: 14, color: AppColors.of(context).textHint),
         ],
       ),
     );
@@ -984,6 +1046,15 @@ class _AnimatedProgressBarState extends State<_AnimatedProgressBar>
     _animation = Tween<double>(begin: 0, end: widget.ratio)
         .animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic));
     WidgetsBinding.instance.addPostFrameCallback((_) => checkVisibility());
+  }
+
+  @override
+  void didUpdateWidget(_AnimatedProgressBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.ratio == widget.ratio) return;
+    _animation = Tween<double>(begin: _animation.value, end: widget.ratio)
+        .animate(CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic));
+    if (_started) _controller.forward(from: 0);
   }
 
   @override

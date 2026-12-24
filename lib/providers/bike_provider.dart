@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/odometer_entry.dart';
@@ -7,8 +7,12 @@ import '../models/maintenance_entry.dart';
 import '../services/csv_service.dart';
 import '../services/database_service.dart';
 import '../services/notification_service.dart';
+import '../services/service_reminder_tracker.dart';
 import '../utils/entry_date.dart';
+import '../utils/note_suggestion.dart';
 import '../utils/ride_distance.dart';
+import '../utils/ride_streak.dart';
+import 'entry_settings.dart';
 
 /// A maintenance category whose latest entry is overdue for the reminder set
 /// on that entry.
@@ -48,9 +52,11 @@ class BikeProvider extends ChangeNotifier {
   List<FuelEntry> _fuelEntries = [];
   List<MaintenanceEntry> _maintenanceEntries = [];
   bool _isLoading = true;
+  bool _loadFailed = false;
+  bool _backupReminderDismissed = false;
   DateTime? _lastBackupAt;
 
-  final Map<String, int?> _notifiedForBaseline = {};
+  final _reminderTracker = ServiceReminderTracker();
 
   BikeProvider() {
     _loadLastBackupAt();
@@ -79,9 +85,12 @@ class BikeProvider extends ChangeNotifier {
       final latest = entries.first;
       if (latest.reminderDays == null && latest.reminderKm == null) continue;
 
-      final daysSince = DateTime.now().difference(latest.date).inDays;
+      // Whole days, so it is due from the start of the day
+      final daysSince = calendarDaysBetween(latest.date, DateTime.now());
       final baseline = latest.odometerReading ?? odometerAsOf(latest.date);
-      final kmSince = baseline > 0 ? currentOdometer - baseline : null;
+      // As of now, so an advance entry's estimate can't trigger a reminder
+      final current = odometerAsOf(DateTime.now());
+      final kmSince = baseline > 0 && current >= baseline ? current - baseline : null;
 
       final daysDue = latest.reminderDays != null && daysSince >= latest.reminderDays!;
       final kmDue = latest.reminderKm != null && kmSince != null && kmSince >= latest.reminderKm!;
@@ -97,25 +106,28 @@ class BikeProvider extends ChangeNotifier {
     return result;
   }
 
-  /// Shows a local notification the first time a category's reminder becomes
-  /// due, so reopening the app or reloading data doesn't repeat it — it only
-  /// fires again once a new entry for that category changes the baseline.
-  void _maybeNotifyServiceDue() {
-    final due = dueReminders;
-    final dueCategories = due.map((d) => d.category).toSet();
-    _notifiedForBaseline.removeWhere((category, _) => !dueCategories.contains(category));
-
-    for (final reminder in due) {
-      if (_notifiedForBaseline[reminder.category] == reminder.entryId) continue;
-      _notifiedForBaseline[reminder.category] = reminder.entryId;
-      NotificationService().showServiceDueNotification(reminder.category);
-    }
+  /// Shows a notification for each service that has become due. Called when the
+  /// app is opened or returned to, and shown only once per service: it fires
+  /// again when a new entry for that category becomes due.
+  Future<void> notifyServicesDue() async {
+    // Without the entries, everything would look done and be notified again
+    if (_loadFailed) return;
+    await _reminderTracker.sync(
+      {
+        for (final d in dueReminders)
+          if (d.entryId != null) d.category: d.entryId!,
+      },
+      NotificationService().showServiceDueNotification,
+    );
   }
 
   List<OdometerEntry> get odometerEntries => _odometerEntries;
   List<FuelEntry> get fuelEntries => _fuelEntries;
   List<MaintenanceEntry> get maintenanceEntries => _maintenanceEntries;
   bool get isLoading => _isLoading;
+
+  /// The last load failed, so the lists here may be empty or out of date.
+  bool get loadFailed => _loadFailed;
 
   List<String> get odometerNoteSuggestions {
     final notes = _odometerEntries
@@ -178,21 +190,8 @@ class BikeProvider extends ChangeNotifier {
   ///
   /// Used as the baseline when adding an entry, so an advance (future-dated)
   /// entry does not become the reference point for an earlier day's entry.
-  double odometerAsOf(DateTime dateTime) {
-    final readings = _odometerEntries
-        .where((e) => !e.date.isAfter(dateTime))
-        .map((e) => e.reading);
-    if (readings.isEmpty) return 0;
-    return readings.reduce((a, b) => a > b ? a : b);
-  }
-
-  /// The lowest-reading entry dated after [dateTime], if any.
-  ///
-  /// A new reading above it would leave that later entry below an earlier one,
-  /// which an odometer cannot do. Usually it is an advance entry whose value
-  /// was an estimate, so this is worth flagging but not worth refusing.
-  OdometerEntry? lowestEntryAfter(DateTime dateTime) =>
-      lowestEntryAfterIn(_odometerEntries, dateTime);
+  double odometerAsOf(DateTime dateTime) =>
+      highestReadingAsOf(_odometerEntries, dateTime);
 
   double get firstOdometer {
     if (_odometerEntries.isEmpty) return 0;
@@ -203,18 +202,8 @@ class BikeProvider extends ChangeNotifier {
 
   double get totalDistance => currentOdometer - firstOdometer;
 
-  double get todayDistance {
-    final start = todayStart();
-    final end = tomorrowStart();
-    final todayEntries = _odometerEntries
-        .where((e) => !e.date.isBefore(start) && e.date.isBefore(end))
-        .toList();
-    if (todayEntries.length < 2) return 0;
-
-    final todayMax = todayEntries.map((e) => e.reading).reduce((a, b) => a > b ? a : b);
-    final todayMin = todayEntries.map((e) => e.reading).reduce((a, b) => a < b ? a : b);
-    return todayMax - todayMin;
-  }
+  double get todayDistance =>
+      distanceInPeriod(_odometerEntries, todayStart(), tomorrowStart());
 
   double get weekDistance {
     final now = DateTime.now();
@@ -234,26 +223,8 @@ class BikeProvider extends ChangeNotifier {
   DateTime _endBound(DateTime end) =>
       DateTime(end.year, end.month, end.day).add(const Duration(days: 1));
 
-  double _getDistanceForPeriod(DateTime start, DateTime end) {
-    final periodEntries = _odometerEntries
-        .where((e) => !e.date.isBefore(start) && e.date.isBefore(_endBound(end)))
-        .toList();
-    if (periodEntries.length < 2) {
-      if (periodEntries.length == 1) {
-        // Find the entry just before this period
-        final beforeEntries = _odometerEntries
-            .where((e) => e.date.isBefore(start))
-            .toList();
-        if (beforeEntries.isEmpty) return 0;
-        final prevMax = beforeEntries.map((e) => e.reading).reduce((a, b) => a > b ? a : b);
-        return periodEntries.first.reading - prevMax;
-      }
-      return 0;
-    }
-    final maxReading = periodEntries.map((e) => e.reading).reduce((a, b) => a > b ? a : b);
-    final minReading = periodEntries.map((e) => e.reading).reduce((a, b) => a < b ? a : b);
-    return maxReading - minReading;
-  }
+  double _getDistanceForPeriod(DateTime start, DateTime end) =>
+      distanceInPeriod(_odometerEntries, start, _endBound(end));
 
   // --- Fuel Efficiency (total km / total liters for period) ---
 
@@ -328,27 +299,7 @@ class BikeProvider extends ChangeNotifier {
 
     while (!current.isAfter(endDate)) {
       final nextDate = current.add(const Duration(days: 1));
-      final dayEntries = _odometerEntries
-          .where((e) => !e.date.isBefore(current) && e.date.isBefore(nextDate))
-          .toList();
-
-      if (dayEntries.isEmpty) {
-        result[current] = 0;
-      } else {
-        final dayMax = dayEntries.map((e) => e.reading).reduce((a, b) => a > b ? a : b);
-        final dayMin = dayEntries.map((e) => e.reading).reduce((a, b) => a < b ? a : b);
-        if (dayMax == dayMin) {
-          final prevEntries = _odometerEntries.where((e) => e.date.isBefore(current)).toList();
-          if (prevEntries.isEmpty) {
-            result[current] = 0;
-          } else {
-            final prevMax = prevEntries.map((e) => e.reading).reduce((a, b) => a > b ? a : b);
-            result[current] = dayMax - prevMax;
-          }
-        } else {
-          result[current] = dayMax - dayMin;
-        }
-      }
+      result[current] = distanceInPeriod(_odometerEntries, current, nextDate);
       current = nextDate;
     }
     return result;
@@ -357,41 +308,9 @@ class BikeProvider extends ChangeNotifier {
   // --- Daily distances for chart ---
 
   Map<DateTime, double> getDailyDistances({int days = 7}) {
-    final now = DateTime.now();
-    final result = <DateTime, double>{};
-
-    for (int i = days - 1; i >= 0; i--) {
-      final date = DateTime(now.year, now.month, now.day).subtract(Duration(days: i));
-      final nextDate = date.add(const Duration(days: 1));
-
-      final dayEntries = _odometerEntries
-          .where((e) => !e.date.isBefore(date) && e.date.isBefore(nextDate))
-          .toList();
-
-      if (dayEntries.isEmpty) {
-        result[date] = 0;
-        continue;
-      }
-
-      final dayMax = dayEntries.map((e) => e.reading).reduce((a, b) => a > b ? a : b);
-      final dayMin = dayEntries.map((e) => e.reading).reduce((a, b) => a < b ? a : b);
-
-      if (dayMax == dayMin) {
-        // Single entry - compare with previous day
-        final prevEntries = _odometerEntries
-            .where((e) => e.date.isBefore(date))
-            .toList();
-        if (prevEntries.isEmpty) {
-          result[date] = 0;
-        } else {
-          final prevMax = prevEntries.map((e) => e.reading).reduce((a, b) => a > b ? a : b);
-          result[date] = dayMax - prevMax;
-        }
-      } else {
-        result[date] = dayMax - dayMin;
-      }
-    }
-    return result;
+    final today = todayStart();
+    return getDailyDistancesForRange(
+        today.subtract(Duration(days: days - 1)), today);
   }
 
   // --- Advanced Analytics ---
@@ -411,38 +330,16 @@ class BikeProvider extends ChangeNotifier {
   }
 
   /// Current ride streak (consecutive days with rides ending today)
-  int get currentStreak {
-    int streak = 0;
-    var date = DateTime.now();
-    date = DateTime(date.year, date.month, date.day);
+  int get currentStreak => currentRideStreak(_odometerEntries, DateTime.now());
 
-    while (true) {
-      final nextDate = date.add(const Duration(days: 1));
-      final dayEntries = _odometerEntries
-          .where((e) => !e.date.isBefore(date) && e.date.isBefore(nextDate))
-          .toList();
-      if (dayEntries.isEmpty) {
-        // Allow skipping today if it's still early
-        if (streak == 0) {
-          date = date.subtract(const Duration(days: 1));
-          continue;
-        }
-        break;
-      }
-      streak++;
-      date = date.subtract(const Duration(days: 1));
-    }
-    return streak;
-  }
-
-  /// Longest ever ride streak
+  /// Longest ever ride streak, up to today
   int get longestStreak {
     if (_odometerEntries.isEmpty) return 0;
 
     final sorted = List<OdometerEntry>.from(_odometerEntries)
       ..sort((a, b) => a.date.compareTo(b.date));
     final firstDate = DateTime(sorted.first.date.year, sorted.first.date.month, sorted.first.date.day);
-    final lastDate = DateTime(sorted.last.date.year, sorted.last.date.month, sorted.last.date.day);
+    final lastDate = todayStart();
 
     int longest = 0;
     int current = 0;
@@ -505,25 +402,92 @@ class BikeProvider extends ChangeNotifier {
     final isInitialLoad = _odometerEntries.isEmpty && _fuelEntries.isEmpty && _maintenanceEntries.isEmpty;
     if (isInitialLoad) {
       _isLoading = true;
+      _loadFailed = false;
       notifyListeners();
     }
 
     try {
-      _odometerEntries = await _db.getOdometerEntries();
-      _fuelEntries = await _db.getFuelEntries();
-      _maintenanceEntries = await _db.getMaintenanceEntries();
+      final odometer = await _db.getOdometerEntries();
+      final fuel = await _db.getFuelEntries();
+      final maintenance = await _db.getMaintenanceEntries();
+      _odometerEntries = odometer;
+      _fuelEntries = fuel;
+      _maintenanceEntries = maintenance;
+      _loadFailed = false;
     } catch (e) {
       debugPrint('Error loading data: $e');
+      _loadFailed = true;
     }
 
     _isLoading = false;
-    _maybeNotifyServiceDue();
     notifyListeners();
   }
 
   Future<void> addOdometerEntry(OdometerEntry entry) async {
     await _db.insertOdometerEntry(entry);
     await loadData();
+  }
+
+  /// Adds several readings, and optionally changes others, in a single step.
+  Future<void> saveOdometerEntries(
+    List<OdometerEntry> add, {
+    List<OdometerEntry> update = const [],
+  }) async {
+    await _db.saveOdometerEntries(add, update: update);
+    await loadData();
+  }
+
+  /// Date of the latest entry of any kind, advance ones included.
+  DateTime? get lastEntryDate => [
+        ..._odometerEntries.map((e) => e.date),
+        ..._fuelEntries.map((e) => e.date),
+        ..._maintenanceEntries.map((e) => e.date),
+      ].fold(null, (last, d) => last == null || d.isAfter(last) ? d : last);
+
+  /// The entry for the day the user is back from being away, if one is
+  /// planned: only "Going away" adds readings after [latest], the last date
+  /// that can normally be chosen.
+  OdometerEntry? plannedReturn(DateTime latest) {
+    final planned = _odometerEntries.where((e) => DateUtils.dateOnly(e.date).isAfter(latest));
+    return planned.isEmpty ? null : planned.reduce((a, b) => a.date.isBefore(b.date) ? a : b);
+  }
+
+  bool hasOdometerEntryOn(DateTime day) =>
+      _odometerEntries.any((e) => DateUtils.isSameDay(e.date, day));
+
+  /// Adds the previous day's last reading as today's first entry when the app
+  /// opens, if that is how it is set up. Done at most once a day, so deleting
+  /// the entry does not bring it back. Returns the reading, or null.
+  Future<double?> addDayStartOnOpen(EntrySettings settings) async {
+    await settings.ready;
+    final now = DateTime.now();
+    final today = DateFormat('yyyy-MM-dd').format(now);
+    if (settings.dayStart != DayStartMode.onOpen ||
+        settings.dayStartAddedOn == today ||
+        _loadFailed ||
+        hasOdometerEntryOn(now)) {
+      return null;
+    }
+    final reading = odometerAsOf(now);
+    if (reading <= 0) return null;
+
+    settings.dayStartAddedOn = today;
+    try {
+      await addOdometerEntry(OdometerEntry(
+        date: now,
+        reading: reading,
+        note: suggestedOdometerNote(
+          entries: _odometerEntries,
+          now: now,
+          rules: settings.noteRules,
+        ),
+      ));
+    } catch (e) {
+      debugPrint('Could not add the start of the day: $e');
+      settings.dayStartAddedOn = '';
+      return null;
+    }
+    return reading;
   }
 
   Future<void> addFuelEntry(FuelEntry entry) async {
@@ -595,7 +559,14 @@ class BikeProvider extends ChangeNotifier {
 
   // --- Backup Reminder ---
 
+  /// Hides the reminder until the app is next started.
+  void dismissBackupReminder() {
+    _backupReminderDismissed = true;
+    notifyListeners();
+  }
+
   bool get shouldRemindBackup {
+    if (_backupReminderDismissed) return false;
     final totalEntries = _odometerEntries.length + _fuelEntries.length + _maintenanceEntries.length;
     if (totalEntries <= 50) return false;
     if (_lastBackupAt == null) return true;
@@ -606,8 +577,13 @@ class BikeProvider extends ChangeNotifier {
 
   /// Builds the backup file contents. Writing is left to the caller so the
   /// export can be saved wherever the user chooses.
-  String buildCsvContent() {
+  String buildCsvContent({
+    Map<String, String> settings = const {},
+    Map<String, String> app = const {},
+  }) {
     return buildCsv(
+      settings: settings,
+      app: app,
       odometer: _odometerEntries,
       fuel: _fuelEntries,
       maintenance: _maintenanceEntries,
@@ -643,8 +619,7 @@ class BikeProvider extends ChangeNotifier {
     required bool replaceExisting,
   }) async {
     if (replaceExisting) {
-      await _db.deleteAllEntries();
-      await _db.insertAll(
+      await _db.replaceAll(
         odometer: data.odometer,
         fuel: data.fuel,
         maintenance: data.maintenance,

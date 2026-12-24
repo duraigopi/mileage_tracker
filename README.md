@@ -7,7 +7,7 @@ A Flutter app to track daily bike odometer readings, fuel entries, and maintenan
 ### Core Tracking
 - **Odometer Readings** - Add daily readings with auto-prefix calculation (enter last 4 digits, prefix auto-detected from current odometer)
 - **Fuel Entries** - Enter amount paid + petrol rate, liters auto-calculated. Rate remembers last used value
-- **Maintenance Logging** - Track service costs with categories (General Service, Washing, Other)
+- **Maintenance Logging** - Track service costs with categories (General Service, Oil Change, Air Checkup, Washing, Other)
 - **Edit & Delete** - Tap any entry to edit, swipe left to delete with confirmation
 
 ### Home Dashboard
@@ -16,7 +16,7 @@ A Flutter app to track daily bike odometer readings, fuel entries, and maintenan
 - Fuel efficiency: This Month + Overall (km/l)
 - Fuel cost summary with cost per km
 - Maintenance cost breakdown by category
-- Service due reminder (>90 days or >3000 km)
+- Service due reminders, using the days and/or km set on each maintenance entry
 - Monthly spending chart (last 6 months)
 - Recent entries with "View All" link
 
@@ -34,11 +34,15 @@ A Flutter app to track daily bike odometer readings, fuel entries, and maintenan
 - Each entry shows time, reading, notes
 
 ### Other Features
-- **Dark Mode** - Follows system theme automatically
-- **CSV Export** - Export all data as CSV with Share option
-- **Note Suggestions** - Autocomplete from previous notes
+- **Dark Mode** - Follows the system theme, or set light/dark in Settings
+- **CSV Backup** - Export all entries and settings to a CSV file, and import it by merging or replacing (settings are optional; the fingerprint lock is never changed)
+- **App Lock** - Optional fingerprint / device PIN lock
+- **Notifications** - Service-due alerts when the app is opened, with a mute toggle
+- **Note Suggestions** - Autocomplete from previous notes, filled in automatically by your own rules (entry of the day, weekday, time)
+- **Advance Entries** - Record the next day's start (Monday from Friday), optionally together with the evening entry; going away for longer, use the "Going away" button on the Home odometer card to add the entry for your return day
+- **Entries & Notes Settings** - Turn each automatic step on or off and set its note and time
 - **Duplicate Warning** - Alerts if same reading exists for the same day
-- **Auto-fill** - First entry of the day pre-fills previous day's last reading
+- **Auto-fill** - First entry of the day pre-fills previous day's last reading, which can also be added as the day's start automatically
 - **Success Feedback** - Green snackbar on every save/update
 - **Help Tooltip** - Explains the auto-prefix logic for odometer input
 
@@ -55,7 +59,9 @@ Overall Mileage = Total distance (all time) / Total liters (all time)
 - **SQLite** (sqflite) - Local database
 - **Provider** - State management
 - **fl_chart** - Charts and graphs
-- **share_plus** - CSV export sharing
+- **file_picker** - Saving and opening CSV backups
+- **flutter_local_notifications** - Service reminders
+- **local_auth** - App lock
 
 ## Project Structure
 
@@ -68,19 +74,31 @@ lib/
     maintenance_entry.dart         # Maintenance entry model + categories
   services/
     database_service.dart          # SQLite CRUD operations
+    csv_service.dart               # Backup file format (export + import)
+    notification_service.dart      # Local notifications
+    service_reminder_tracker.dart  # Notifies once per overdue service
   providers/
     bike_provider.dart             # State management + computed analytics
+    theme_provider.dart            # Light/dark/system preference
   screens/
     home_screen.dart               # Dashboard
     analytics_screen.dart          # Charts + reports
     history_screen.dart            # Entry list with filters
+    settings_screen.dart           # Theme, lock, notifications, backup
   widgets/
-    stat_card.dart                 # Reusable metric card
     add_odometer_sheet.dart        # Odometer entry form
     add_fuel_sheet.dart            # Fuel entry form
     add_maintenance_sheet.dart     # Maintenance entry form
+    advance_entry_notice.dart      # Badge + banner for advance entries
+    animated_number.dart           # Count-up number
+    scroll_animated.dart           # Animate in on scroll
+    tile_card.dart                 # Card for list tiles
   utils/
     app_colors.dart                # Theme-aware color system
+    entry_date.dart                # Entry date limits, advance entries
+    note_suggestion.dart           # Note pre-fill rules
+    ride_distance.dart             # Distance per entry and per period
+    ride_streak.dart               # Current ride streak
 ```
 
 ## Build
@@ -96,6 +114,22 @@ flutter build apk --release
 # Install on connected device
 adb install -r build/app/outputs/flutter-apk/app-release.apk
 ```
+
+### Release signing
+
+Release builds use the debug key until `android/key.properties` exists. It is
+git-ignored, as is the keystore; keep a private backup of both.
+
+```properties
+storeFile=C:/path/to/ridelog.jks
+storePassword=...
+keyAlias=ridelog
+keyPassword=...
+```
+
+Android refuses to update an installed app with a build signed by a different
+key. Before switching, export a CSV backup, uninstall, install the new build,
+then import the backup.
 
 ## Version History
 

@@ -3,9 +3,12 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import '../providers/bike_provider.dart';
+import '../providers/entry_settings.dart';
 import '../models/maintenance_entry.dart';
 import '../utils/app_colors.dart';
 import '../utils/entry_date.dart';
+import '../utils/odometer_input.dart';
+import 'entry_sheet_writer.dart';
 import 'advance_entry_notice.dart';
 
 class AddMaintenanceSheet extends StatefulWidget {
@@ -17,7 +20,7 @@ class AddMaintenanceSheet extends StatefulWidget {
   State<AddMaintenanceSheet> createState() => _AddMaintenanceSheetState();
 }
 
-class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> {
+class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> with EntrySheetWriter {
   final _costController = TextEditingController();
   final _odometerController = TextEditingController();
   final _noteController = TextEditingController();
@@ -29,6 +32,10 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> {
   String? _errorText;
   TextEditingController? _autocompleteController;
   bool _timeEdited = false;
+
+  /// Odometer value last filled in automatically; still being in the field
+  /// means the user has not typed their own.
+  String _autoOdometer = '';
 
   bool get _isEditing => widget.entry != null;
 
@@ -64,11 +71,7 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> {
       _selectedDate = DateTime.now();
       _selectedTime = TimeOfDay.now();
       _selectedCategory = MaintenanceCategory.general;
-
-      final currentOdometer = context.read<BikeProvider>().currentOdometer;
-      if (currentOdometer > 0) {
-        _odometerController.text = currentOdometer.toStringAsFixed(1);
-      }
+      _fillOdometer();
     }
   }
 
@@ -118,7 +121,7 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> {
                     color: const Color(0xFF7B1FA2).withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: const Icon(Icons.build, color: Color(0xFF7B1FA2)),
+                  child: Icon(Icons.build, color: AppColors.of(context).ink(const Color(0xFF7B1FA2))),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -129,9 +132,9 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> {
                 ),
                 IconButton(
                   onPressed: () => Navigator.pop(context),
-                  icon: Icon(Icons.close, color: AppColors.of(context).textTertiary),
+                  icon: Icon(Icons.close, color: AppColors.of(context).closeButtonIcon),
                   style: IconButton.styleFrom(
-                    backgroundColor: AppColors.of(context).divider,
+                    backgroundColor: AppColors.of(context).closeButtonBg,
                     padding: const EdgeInsets.all(6),
                     minimumSize: const Size(32, 32),
                   ),
@@ -173,7 +176,7 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> {
               runSpacing: 8,
               children: MaintenanceCategory.all.map((cat) {
                 final isSelected = _selectedCategory == cat;
-                final color = _categoryColors[cat] ?? Colors.grey;
+                final color = AppColors.of(context).ink(_categoryColors[cat] ?? Colors.grey);
                 return GestureDetector(
                   onTap: () => setState(() => _selectedCategory = cat),
                   child: Container(
@@ -215,13 +218,13 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> {
             TextField(
               controller: _costController,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[\d.]'))],
+              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[\d.]')), NumberLimit(7)],
               style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
               decoration: InputDecoration(
                 labelText: 'Cost',
                 labelStyle: TextStyle(fontSize: 14, color: AppColors.of(context).textTertiary),
                 prefixText: '₹ ',
-                prefixStyle: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Color(0xFFD32F2F)),
+                prefixStyle: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: AppColors.of(context).ink(const Color(0xFFD32F2F))),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(16),
                   borderSide: BorderSide(color: AppColors.of(context).border),
@@ -242,10 +245,12 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> {
             // Odometer (optional)
             TextField(
               controller: _odometerController,
+              onChanged: (_) => setState(() {}),
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[\d.]'))],
+              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[\d.]')), odometerLimit],
               decoration: InputDecoration(
                 labelText: 'Odometer Reading (optional)',
+                helperText: _odometerHelper,
                 labelStyle: TextStyle(fontSize: 13, color: AppColors.of(context).textTertiary),
                 suffixText: 'km',
                 suffixStyle: TextStyle(fontSize: 14, color: AppColors.of(context).textTertiary),
@@ -279,7 +284,7 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> {
                   child: TextField(
                     controller: _reminderDaysController,
                     keyboardType: TextInputType.number,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(4)],
                     decoration: InputDecoration(
                       labelText: 'Days',
                       labelStyle: TextStyle(fontSize: 13, color: AppColors.of(context).textTertiary),
@@ -306,7 +311,7 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> {
                   child: TextField(
                     controller: _reminderKmController,
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[\d.]'))],
+                    inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[\d.]')), NumberLimit(6)],
                     decoration: InputDecoration(
                       labelText: 'Distance',
                       labelStyle: TextStyle(fontSize: 13, color: AppColors.of(context).textTertiary),
@@ -348,12 +353,12 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> {
                 ),
                 child: Row(
                   children: [
-                    Icon(Icons.error_outline, size: 18, color: Colors.red.shade400),
+                    Icon(Icons.error_outline, size: 18, color: AppColors.of(context).ink(Colors.red)),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         _errorText!,
-                        style: TextStyle(fontSize: 13, color: Colors.red.shade700),
+                        style: TextStyle(fontSize: 13, color: AppColors.of(context).ink(Colors.red)),
                       ),
                     ),
                   ],
@@ -373,8 +378,8 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> {
                       icon: const Icon(Icons.delete_outline, size: 20),
                       label: const Text('Delete'),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.red,
-                        side: const BorderSide(color: Colors.red),
+                        foregroundColor: AppColors.of(context).ink(Colors.red),
+                        side: BorderSide(color: AppColors.of(context).ink(Colors.red)),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                       ),
                     ),
@@ -508,9 +513,48 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> {
     );
   }
 
+  DateTime get _entryDateTime => composeEntryDateTime(
+        date: _selectedDate,
+        time: _selectedTime,
+        second: _entrySecond,
+      );
+
+  /// The full reading meant by the odometer field, which takes the last digits
+  /// too. Null when blank; a value left alone while editing is kept as it is.
+  double? get _odometer {
+    final original = widget.entry?.odometerReading;
+    if (original != null && _odometerController.text == original.toString()) return original;
+    final known = context.read<BikeProvider>().odometerAsOf(_entryDateTime);
+    return nearestOdometerReading(_odometerController.text, near: known > 0 ? known : original ?? 0);
+  }
+
+  /// Shows what the digits typed will be saved as, when that is not obvious.
+  String? get _odometerHelper {
+    final reading = _odometer;
+    if (reading == null || reading == double.tryParse(_odometerController.text)) return null;
+    return 'Full reading: ${NumberFormat('#,##0.0').format(reading)} km';
+  }
+
+  /// Prefills the reading as of the entry's own date, so an advance entry
+  /// isn't used for an earlier day. Leaves anything the user typed.
+  void _fillOdometer() {
+    if (_isEditing || _odometerController.text != _autoOdometer) return;
+    final reading = context.read<BikeProvider>().odometerAsOf(_entryDateTime);
+    _autoOdometer = reading > 0 ? reading.toStringAsFixed(1) : '';
+    _odometerController.text = _autoOdometer;
+  }
+
   Future<void> _pickDate() async {
-    final date = await showEntryDatePicker(context, _selectedDate);
-    if (date != null) setState(() => _selectedDate = date);
+    final settings = context.read<EntrySettings>();
+    final date = await showEntryDatePicker(
+      context,
+      _selectedDate,
+      daysOff: settings.daysOff,
+      nextMonthFrom: settings.nextMonthFrom,
+    );
+    if (date == null) return;
+    setState(() => _selectedDate = date);
+    _fillOdometer();
   }
 
   Future<void> _pickTime() async {
@@ -520,6 +564,7 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> {
         _selectedTime = time;
         _timeEdited = true;
       });
+      _fillOdometer();
     }
   }
 
@@ -534,36 +579,39 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> {
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
+            style: TextButton.styleFrom(foregroundColor: AppColors.of(context).ink(Colors.red)),
             child: const Text('Delete'),
           ),
         ],
       ),
     );
-    if (confirmed == true) {
-      context.read<BikeProvider>().deleteMaintenanceEntry(widget.entry!.id!);
-      if (context.mounted) Navigator.pop(context);
-    }
+    if (confirmed != true || !context.mounted) return;
+    final provider = context.read<BikeProvider>();
+    await writeAndClose(
+      () => provider.deleteMaintenanceEntry(widget.entry!.id!),
+      failureMessage: "Couldn't delete this entry. Please try again.",
+      onError: (message) => setState(() => _errorText = message),
+    );
   }
 
-  void _save() {
+  Future<void> _save() async {
     final cost = double.tryParse(_costController.text);
-    if (cost == null || cost <= 0) {
-      setState(() => _errorText = 'Please enter the cost');
+    if (cost == null) {
+      setState(() => _errorText = 'Please enter the cost (0 if it was free)');
       return;
     }
 
-    final odometer = double.tryParse(_odometerController.text);
+    final odometer = _odometer;
+    if (odometer != null && odometer > kMaxOdometer) {
+      setState(() => _errorText = kOdometerTooHigh);
+      return;
+    }
     final reminderDays = int.tryParse(_reminderDaysController.text);
     final reminderKm = double.tryParse(_reminderKmController.text);
 
     setState(() => _errorText = null);
 
-    final dateTime = composeEntryDateTime(
-      date: _selectedDate,
-      time: _selectedTime,
-      second: _entrySecond,
-    );
+    final dateTime = _entryDateTime;
 
     final entry = MaintenanceEntry(
       id: _isEditing ? widget.entry!.id : null,
@@ -578,19 +626,16 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> {
     );
 
     final provider = context.read<BikeProvider>();
-    if (_isEditing) {
-      provider.updateMaintenanceEntry(entry);
-    } else {
-      provider.addMaintenanceEntry(entry);
-    }
+    Future<void> write() =>
+        _isEditing ? provider.updateMaintenanceEntry(entry) : provider.addMaintenanceEntry(entry);
 
-    Navigator.pop(context);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(_isEditing ? 'Maintenance updated' : '${_selectedCategory} saved: ₹${cost.toStringAsFixed(0)}'),
-        backgroundColor: const Color(0xFF388E3C),
-        duration: const Duration(seconds: 2),
-      ),
+    await writeAndClose(
+      write,
+      failureMessage: "Couldn't save. Check that the phone has free space, then try again.",
+      onError: (message) => setState(() => _errorText = message),
+      successMessage: _isEditing
+          ? 'Maintenance updated'
+          : '$_selectedCategory saved: ₹${cost.toStringAsFixed(0)}',
     );
   }
 }

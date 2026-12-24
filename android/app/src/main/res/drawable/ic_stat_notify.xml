@@ -3,13 +3,27 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Solid filled circle. Android requires the status-bar icon to be a
-         plain alpha mask (no color/gradients/fine detail) — using the
-         full-color launcher icon here is why it wasn't rendering. A simple
-         shape is used rather than a guessed-at bike glyph path, to avoid
-         risking a malformed icon; swap in a proper monochrome asset if
-         you'd like something more branded. -->
+    <!-- The gauge and bike of the app icon (assets/icon.svg), simplified.
+         Android draws the status-bar icon as a one-colour mask, so it cannot
+         have the green background, and thin lines would disappear. -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2z" />
+        android:pathData="M3.5,13 A9.2,9.2 0 0 1 20.5,13"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M12,7.7 L16,2.8"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M8.3,18.6 A2.6,2.6 0 1 1 3.1,18.6 A2.6,2.6 0 1 1 8.3,18.6 Z M20.9,18.6 A2.6,2.6 0 1 1 15.7,18.6 A2.6,2.6 0 1 1 20.9,18.6 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.6" />
+    <path
+        android:pathData="M5.7,18.6 L9.8,14.6 L14.6,14.6 L18.3,18.6"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
 </vector>

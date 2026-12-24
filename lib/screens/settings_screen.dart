@@ -10,11 +10,15 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:provider/provider.dart';
 import '../providers/bike_provider.dart';
+import '../providers/entry_settings.dart';
 import '../providers/theme_provider.dart';
 import '../services/csv_service.dart';
 import '../services/notification_service.dart';
+import '../services/privacy_service.dart';
+import '../services/settings_backup.dart';
 import '../utils/app_colors.dart';
 import '../widgets/tile_card.dart';
+import 'entry_settings_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -55,10 +59,11 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
 
   Future<void> _loadNotificationStatus() async {
     final granted = await NotificationService().isPermissionGranted();
+    final enabled = await NotificationService().loadEnabled();
     if (mounted) {
       setState(() {
         _notificationsEnabled = granted;
-        _notificationsPrefEnabled = NotificationService().isEnabled;
+        _notificationsPrefEnabled = enabled;
       });
     }
   }
@@ -90,8 +95,14 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   }
 
   Future<void> _loadSettings() async {
-    final canAuth = await _auth.canCheckBiometrics || await _auth.isDeviceSupported();
+    var canAuth = false;
+    try {
+      canAuth = await _auth.canCheckBiometrics || await _auth.isDeviceSupported();
+    } catch (e) {
+      debugPrint('Could not check biometrics: $e');
+    }
     final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
     setState(() {
       _biometricAvailable = canAuth;
       _fingerprintEnabled = prefs.getBool('fingerprint_enabled') ?? false;
@@ -106,32 +117,37 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   Future<void> _toggleFingerprint(bool value) async {
     if (value) {
       // Verify fingerprint before enabling
-      final authenticated = await _auth.authenticate(
-        localizedReason: ' ',
-        options: const AuthenticationOptions(biometricOnly: false),
-        authMessages: [
-          const AndroidAuthMessages(
-            biometricHint: '',
-            biometricNotRecognized: 'Try again',
-            biometricRequiredTitle: 'Enable Fingerprint Lock',
-            biometricSuccess: 'Done',
-            cancelButton: 'Cancel',
-            signInTitle: 'Enable Fingerprint Lock',
-          ),
-        ],
-      );
-      if (!authenticated) return;
+      try {
+        final authenticated = await _auth.authenticate(
+          localizedReason: ' ',
+          options: const AuthenticationOptions(biometricOnly: false),
+          authMessages: [
+            const AndroidAuthMessages(
+              biometricHint: '',
+              biometricNotRecognized: 'Try again',
+              biometricRequiredTitle: 'Enable Fingerprint Lock',
+              biometricSuccess: 'Done',
+              cancelButton: 'Cancel',
+              signInTitle: 'Enable Fingerprint Lock',
+            ),
+          ],
+        );
+        if (!authenticated) return;
+      } catch (e) {
+        _showMessage('Set up a fingerprint or screen lock on this phone first', isError: true);
+        return;
+      }
     }
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('fingerprint_enabled', value);
-    setState(() => _fingerprintEnabled = value);
-
+    await hideRecentAppsPreview(value);
     if (mounted) {
+      setState(() => _fingerprintEnabled = value);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(value ? 'Fingerprint lock enabled' : 'Fingerprint lock disabled'),
-          backgroundColor: const Color(0xFF388E3C),
+          backgroundColor: const Color(0xFF2E7D32),
         ),
       );
     }
@@ -142,7 +158,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
-        backgroundColor: isError ? Colors.red.shade700 : const Color(0xFF388E3C),
+        backgroundColor: isError ? Colors.red.shade700 : const Color(0xFF2E7D32),
         duration: const Duration(seconds: 3),
       ),
     );
@@ -152,6 +168,8 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   /// opens on Downloads — so the file survives an uninstall or reinstall.
   Future<void> _exportData(BuildContext context) async {
     final provider = context.read<BikeProvider>();
+    final theme = context.read<ThemeProvider>();
+    final entries = context.read<EntrySettings>();
     if (provider.odometerEntries.isEmpty &&
         provider.fuelEntries.isEmpty &&
         provider.maintenanceEntries.isEmpty) {
@@ -160,7 +178,15 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     }
 
     try {
-      final bytes = utf8.encode(provider.buildCsvContent());
+      final info = await PackageInfo.fromPlatform();
+      final bytes = utf8.encode(provider.buildCsvContent(
+        settings: await collectSettings(theme: theme, entries: entries),
+        app: {
+          'App': info.appName,
+          'Version': '${info.version} (${info.buildNumber})',
+          'Exported on': DateFormat('dd-MM-yyyy HH:mm:ss').format(DateTime.now()),
+        },
+      ));
       final path = await FilePicker.saveFile(
         dialogTitle: 'Save RideLog backup',
         fileName: provider.exportFileName(),
@@ -184,6 +210,8 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   /// Restores entries from a previously exported CSV.
   Future<void> _importData(BuildContext context) async {
     final provider = context.read<BikeProvider>();
+    final theme = context.read<ThemeProvider>();
+    final entries = context.read<EntrySettings>();
 
     try {
       final picked = await FilePicker.pickFiles(
@@ -215,23 +243,31 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
       }
 
       if (!mounted) return;
-      final replace = await _askImportMode(data);
-      if (replace == null) return; // cancelled
+      final choice = await _askImportMode(data);
+      if (choice == null) return; // cancelled
 
-      final result = await provider.importData(data, replaceExisting: replace);
+      final result = await provider.importData(data, replaceExisting: choice.replace);
       final parts = <String>['${result.added} entries imported'];
       if (result.skipped > 0) parts.add('${result.skipped} already present');
       if (result.errors.isNotEmpty) parts.add('${result.errors.length} rows skipped');
+      if (choice.settings) {
+        final restored = await restoreSettings(data.settings, theme: theme, entries: entries);
+        parts.add('${restored.count} settings restored');
+        if (restored.lockWasOn) parts.add('turn Fingerprint Lock on again here if you want it');
+        await _loadNotificationStatus();
+      }
       _showMessage(parts.join(' • '));
     } catch (e) {
       _showMessage('Import failed: $e', isError: true);
     }
   }
 
-  /// Returns true to replace everything, false to merge, null to cancel.
-  Future<bool?> _askImportMode(CsvImportData data) {
+  /// Asks whether to replace everything or merge, and whether to restore the
+  /// settings in the file. Null if cancelled.
+  Future<({bool replace, bool settings})?> _askImportMode(CsvImportData data) {
     final c = AppColors.of(context);
-    return showDialog<bool>(
+    var settings = data.settings.isNotEmpty;
+    return showDialog<({bool replace, bool settings})>(
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -249,7 +285,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
               const SizedBox(height: 8),
               Text(
                 '${data.errors.length} rows could not be read and will be skipped.',
-                style: TextStyle(fontSize: 12, color: Colors.red.shade400),
+                style: TextStyle(fontSize: 12, color: AppColors.of(context).ink(Colors.red)),
               ),
             ],
             const SizedBox(height: 14),
@@ -258,17 +294,27 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
               'Replace deletes everything currently in the app first.',
               style: TextStyle(fontSize: 12, color: c.textTertiary),
             ),
+            if (data.settings.isNotEmpty)
+              StatefulBuilder(
+                builder: (_, setChecked) => CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: const Text('Also restore app settings', style: TextStyle(fontSize: 14)),
+                  value: settings,
+                  onChanged: (v) => setChecked(() => settings = v!),
+                ),
+              ),
           ],
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
           TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, (replace: true, settings: settings)),
+            style: TextButton.styleFrom(foregroundColor: AppColors.of(context).ink(Colors.red)),
             child: const Text('Replace All'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(ctx, false),
+            onPressed: () => Navigator.pop(ctx, (replace: false, settings: settings)),
             child: const Text('Merge'),
           ),
         ],
@@ -302,6 +348,32 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                 selected: {themeProvider.themeMode},
                 onSelectionChanged: (selected) => themeProvider.setThemeMode(selected.first),
               ),
+            ),
+          ),
+
+          const SizedBox(height: 24),
+
+          // Entries section
+          Text('Entries', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: c.textTertiary)),
+          const SizedBox(height: 8),
+          TileCard(
+            child: ListTile(
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const EntrySettingsScreen()),
+              ),
+              leading: Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF7B1FA2).withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(Icons.edit_note, color: c.ink(const Color(0xFF7B1FA2)), size: 24),
+              ),
+              title: const Text('Entries & Notes', style: TextStyle(fontWeight: FontWeight.w600)),
+              subtitle: Text('Automatic notes, day start and advance entries',
+                  style: TextStyle(fontSize: 12, color: c.textTertiary)),
+              trailing: Icon(Icons.chevron_right, color: c.textHint),
             ),
           ),
 
@@ -342,7 +414,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                   ? Switch(
                       value: _notificationsPrefEnabled,
                       onChanged: _toggleNotificationsPref,
-                      activeColor: const Color(0xFF1B5E20),
+                      activeColor: AppColors.of(context).accent,
                     )
                   : Icon(Icons.chevron_right, color: c.textHint),
             ),
@@ -363,7 +435,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                       color: const Color(0xFF1B5E20).withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: const Icon(Icons.fingerprint, color: Color(0xFF1B5E20), size: 24),
+                    child: Icon(Icons.fingerprint, color: AppColors.of(context).ink(const Color(0xFF1B5E20)), size: 24),
                   ),
                   title: const Text('Fingerprint Lock', style: TextStyle(fontWeight: FontWeight.w600)),
                   subtitle: Text(
@@ -375,7 +447,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                   trailing: Switch(
                     value: _fingerprintEnabled,
                     onChanged: _biometricAvailable ? _toggleFingerprint : null,
-                    activeColor: const Color(0xFF1B5E20),
+                    activeColor: AppColors.of(context).accent,
                   ),
                 ),
               ],
@@ -398,7 +470,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                       color: const Color(0xFFFF6D00).withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: const Icon(Icons.file_download_outlined, color: Color(0xFFFF6D00), size: 24),
+                    child: Icon(Icons.file_download_outlined, color: AppColors.of(context).ink(const Color(0xFFFF6D00)), size: 24),
                   ),
                   title: const Text('Export Data', style: TextStyle(fontWeight: FontWeight.w600)),
                   subtitle: Text(
@@ -418,10 +490,10 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                       color: const Color(0xFF2196F3).withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: const Icon(Icons.file_upload_outlined, color: Color(0xFF2196F3), size: 24),
+                    child: Icon(Icons.file_upload_outlined, color: AppColors.of(context).ink(const Color(0xFF2196F3)), size: 24),
                   ),
                   title: const Text('Import Data', style: TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Text('Restore entries from a CSV backup', style: TextStyle(fontSize: 12, color: c.textTertiary)),
+                  subtitle: Text('Restore entries and settings from a CSV backup', style: TextStyle(fontSize: 12, color: c.textTertiary)),
                   trailing: Icon(Icons.chevron_right, color: c.textHint),
                 ),
               ],
@@ -443,7 +515,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                       color: const Color(0xFF2196F3).withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: const Icon(Icons.info_outline, color: Color(0xFF2196F3), size: 24),
+                    child: Icon(Icons.info_outline, color: AppColors.of(context).ink(const Color(0xFF2196F3)), size: 24),
                   ),
                   title: const Text('RideLog', style: TextStyle(fontWeight: FontWeight.w600)),
                   subtitle: Text('Version ${_version ?? '...'}', style: TextStyle(fontSize: 12, color: c.textTertiary)),

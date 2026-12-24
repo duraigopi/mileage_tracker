@@ -1,6 +1,9 @@
+import 'dart:ui' show Color;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'service_reminder_tracker.dart';
 
 /// Thin wrapper around `flutter_local_notifications` for the one notification
 /// this app sends: a service-due reminder, shown reactively when the app is
@@ -13,7 +16,7 @@ class NotificationService {
 
   static const _channelId = 'service_reminders';
   static const _channelName = 'Service Reminders';
-  static const _notificationId = 1001;
+  static const _statusTimeout = Duration(seconds: 3);
   static const _enabledPrefKey = 'notifications_pref_enabled';
 
   final _plugin = FlutterLocalNotificationsPlugin();
@@ -23,6 +26,12 @@ class NotificationService {
   /// reminders off without revoking notification access entirely.
   bool _enabled = true;
   bool get isEnabled => _enabled;
+
+  /// Reads the saved mute setting, for showing it in Settings.
+  Future<bool> loadEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return _enabled = prefs.getBool(_enabledPrefKey) ?? true;
+  }
 
   Future<void> setEnabled(bool value) async {
     _enabled = value;
@@ -44,16 +53,14 @@ class NotificationService {
         requestSoundPermission: false,
       ),
     );
+    await loadEnabled();
     await _plugin.initialize(settings: settings);
-    final prefs = await SharedPreferences.getInstance();
-    _enabled = prefs.getBool(_enabledPrefKey) ?? true;
     _initialized = true;
   }
 
   /// Requests the OS notification permission. Call only after showing the
   /// user a rationale for why the app wants it.
   Future<void> requestPermission() async {
-    if (!_initialized) await initialize();
     try {
       await _plugin
           .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
@@ -68,16 +75,16 @@ class NotificationService {
 
   /// Whether the app is currently allowed to post notifications.
   ///
-  /// Defaults to false on any platform-channel error, so a status row
-  /// watching this can't get stuck waiting on a Future that never resolves.
+  /// Does not wait for [initialize], which can fail on its own, and gives up
+  /// after a few seconds: a status row must never be left waiting. False on
+  /// any error.
   Future<bool> isPermissionGranted() async {
-    if (!_initialized) await initialize();
     try {
       final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-      if (android != null) return await android.areNotificationsEnabled() ?? false;
+      if (android != null) return await android.areNotificationsEnabled().timeout(_statusTimeout) ?? false;
 
       final ios = _plugin.resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>();
-      if (ios != null) return (await ios.checkPermissions())?.isEnabled ?? false;
+      if (ios != null) return (await ios.checkPermissions().timeout(_statusTimeout))?.isEnabled ?? false;
     } catch (e) {
       debugPrint('isPermissionGranted failed: $e');
     }
@@ -92,9 +99,11 @@ class NotificationService {
         ?.openAppNotificationSettings();
   }
 
-  Future<void> showServiceDueNotification(String category) async {
+  /// Returns whether the notification was posted — false when reminders are
+  /// muted or the OS permission is missing.
+  Future<bool> showServiceDueNotification(String category) async {
     if (!_initialized) await initialize();
-    if (!_enabled) return;
+    if (!_enabled || !await isPermissionGranted()) return false;
     const details = NotificationDetails(
       android: AndroidNotificationDetails(
         _channelId,
@@ -102,14 +111,17 @@ class NotificationService {
         channelDescription: 'Reminders for overdue vehicle maintenance',
         importance: Importance.high,
         priority: Priority.high,
+        color: Color(0xFF1B5E20),
+        largeIcon: DrawableResourceAndroidBitmap('ic_notification_large'),
       ),
       iOS: DarwinNotificationDetails(),
     );
     await _plugin.show(
-      id: _notificationId,
+      id: serviceNotificationId(category),
       title: 'Service due',
-      body: '$category is overdue — time for a check-up.',
+      body: '$category is due — time for a check-up.',
       notificationDetails: details,
     );
+    return true;
   }
 }

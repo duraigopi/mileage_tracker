@@ -10,6 +10,22 @@ class AppColors {
   // Brand accent (matches the light/dark colorSchemeSeed in main.dart)
   Color get accent => _isDark ? const Color(0xFF4CAF50) : const Color(0xFF1B5E20);
 
+  /// [base] made lighter or darker, keeping its hue, until text and icons in
+  /// it are readable (4.5:1) on a card — including on a card area tinted with
+  /// the same colour. Use this for any fixed colour that carries meaning.
+  Color ink(Color base) {
+    final surface = _isDark ? card : const Color(0xFFF5F5F5);
+    final background = Color.alphaBlend(base.withValues(alpha: 0.15), surface).computeLuminance();
+    var hsl = HSLColor.fromColor(base);
+    while (hsl.lightness > 0 && hsl.lightness < 1) {
+      final own = hsl.toColor().computeLuminance();
+      final (hi, lo) = own > background ? (own, background) : (background, own);
+      if ((hi + 0.05) / (lo + 0.05) >= 4.5) break;
+      hsl = hsl.withLightness((hsl.lightness + (_isDark ? 0.02 : -0.02)).clamp(0.0, 1.0));
+    }
+    return hsl.toColor();
+  }
+
   // Card & surface backgrounds
   Color get card => _isDark ? const Color(0xFF1E1E1E) : Colors.white;
   Color get surface => _isDark ? const Color(0xFF2C2C2C) : Colors.grey.shade50;
@@ -17,9 +33,9 @@ class AppColors {
 
   // Text colors
   Color get textPrimary => _isDark ? Colors.white : Colors.grey.shade800;
-  Color get textSecondary => _isDark ? Colors.grey.shade300 : Colors.grey.shade600;
-  Color get textTertiary => _isDark ? Colors.grey.shade500 : Colors.grey.shade400;
-  Color get textHint => _isDark ? Colors.grey.shade600 : Colors.grey.shade400;
+  Color get textSecondary => _isDark ? Colors.grey.shade300 : Colors.grey.shade700;
+  Color get textTertiary => _isDark ? Colors.grey.shade500 : const Color(0xFF6E6E6E);
+  Color get textHint => _isDark ? Colors.grey.shade500 : const Color(0xFF6E6E6E);
 
   // Borders & dividers
   Color get border => _isDark ? Colors.grey.shade700 : Colors.grey.shade200;
@@ -35,7 +51,7 @@ class AppColors {
 
   // Close button
   Color get closeButtonBg => _isDark ? Colors.grey.shade800 : Colors.grey.shade100;
-  Color get closeButtonIcon => _isDark ? Colors.grey.shade300 : Colors.grey.shade500;
+  Color get closeButtonIcon => _isDark ? Colors.grey.shade300 : Colors.grey.shade700;
 
   // Progress bar background
   Color get progressBg => _isDark ? Colors.grey.shade800 : Colors.grey.shade100;
@@ -51,8 +67,10 @@ class AppColors {
   Color get reminderBg => _isDark ? const Color(0xFF3E2723) : const Color(0xFFFFF3E0);
   Color get reminderBorder => _isDark ? const Color(0xFFE65100) : const Color(0xFFFFCC02);
 
+  Color get reminderText => _isDark ? const Color(0xFFFFB74D) : const Color(0xFFBF360C);
+
   // Fuel quantity card
-  Color get fuelCalcBg => _isDark ? const Color(0xFF1B3A1B) : const Color(0xFFF1F8E9);
+  Color get fuelCalcBg => _isDark ? const Color(0xFF18301A) : const Color(0xFFF1F8E9);
   Color get fuelCalcBorder => _isDark ? const Color(0xFF388E3C) : const Color(0xFFC5E1A5);
 
   // Error card
@@ -60,7 +78,7 @@ class AppColors {
   Color get errorBorder => _isDark ? Colors.red.shade700 : Colors.red.shade200;
 
   // Full reading card
-  Color get successBg => _isDark ? const Color(0xFF1B3A1B) : const Color(0xFFE8F5E9);
+  Color get successBg => _isDark ? const Color(0xFF18301A) : const Color(0xFFE8F5E9);
   Color get successBorder => _isDark ? const Color(0xFF388E3C) : const Color(0xFFA5D6A7);
 
   // Fuel total cost card

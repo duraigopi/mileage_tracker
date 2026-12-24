@@ -232,13 +232,19 @@ class DatabaseService {
 
   // --- Bulk operations (CSV import) ---
 
-  /// Wipes every entry. Used by a "replace all" import.
-  Future<void> deleteAllEntries() async {
+  /// Swaps every entry for the given ones in one transaction, so a failure
+  /// part-way through leaves the existing entries untouched.
+  Future<void> replaceAll({
+    List<OdometerEntry> odometer = const [],
+    List<FuelEntry> fuel = const [],
+    List<MaintenanceEntry> maintenance = const [],
+  }) async {
     final db = await database;
     await db.transaction((txn) async {
       await txn.delete('odometer_entries');
       await txn.delete('fuel_entries');
       await txn.delete('maintenance_entries');
+      await _insertBatch(txn, odometer, fuel, maintenance);
     });
   }
 
@@ -250,18 +256,39 @@ class DatabaseService {
     List<MaintenanceEntry> maintenance = const [],
   }) async {
     final db = await database;
+    await db.transaction((txn) => _insertBatch(txn, odometer, fuel, maintenance));
+  }
+
+  /// Adds [add] and changes [update] together, or not at all.
+  Future<void> saveOdometerEntries(
+    List<OdometerEntry> add, {
+    List<OdometerEntry> update = const [],
+  }) async {
+    final db = await database;
     await db.transaction((txn) async {
-      final batch = txn.batch();
-      for (final e in odometer) {
-        batch.insert('odometer_entries', e.toMap()..remove('id'));
+      await _insertBatch(txn, add, const [], const []);
+      for (final e in update) {
+        await txn.update('odometer_entries', e.toMap(), where: 'id = ?', whereArgs: [e.id]);
       }
-      for (final e in fuel) {
-        batch.insert('fuel_entries', e.toMap()..remove('id'));
-      }
-      for (final e in maintenance) {
-        batch.insert('maintenance_entries', e.toMap()..remove('id'));
-      }
-      await batch.commit(noResult: true);
     });
+  }
+
+  Future<void> _insertBatch(
+    Transaction txn,
+    List<OdometerEntry> odometer,
+    List<FuelEntry> fuel,
+    List<MaintenanceEntry> maintenance,
+  ) async {
+    final batch = txn.batch();
+    for (final e in odometer) {
+      batch.insert('odometer_entries', e.toMap()..remove('id'));
+    }
+    for (final e in fuel) {
+      batch.insert('fuel_entries', e.toMap()..remove('id'));
+    }
+    for (final e in maintenance) {
+      batch.insert('maintenance_entries', e.toMap()..remove('id'));
+    }
+    await batch.commit(noResult: true);
   }
 }

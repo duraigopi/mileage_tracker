@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import '../utils/app_colors.dart';
+import '../utils/entry_date.dart';
 
 /// Compact marker for an entry dated ahead of today, for use in entry lists
 /// where a full banner would not fit.
@@ -16,17 +16,17 @@ class AdvanceEntryBadge extends StatelessWidget {
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: AppColors.of(context).reminderBorder),
       ),
-      child: const Row(
+      child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.schedule, size: 11, color: Color(0xFFE65100)),
-          SizedBox(width: 3),
+          Icon(Icons.schedule, size: 11, color: AppColors.of(context).reminderText),
+          const SizedBox(width: 3),
           Text(
             'Advance',
             style: TextStyle(
               fontSize: 10,
               fontWeight: FontWeight.w600,
-              color: Color(0xFFE65100),
+              color: AppColors.of(context).reminderText,
             ),
           ),
         ],
@@ -54,11 +54,11 @@ class AdvanceEntryNotice extends StatelessWidget {
       ),
       child: Row(
         children: [
-          const Icon(Icons.schedule, size: 18, color: Color(0xFFE65100)),
+          Icon(Icons.schedule, size: 18, color: AppColors.of(context).reminderText),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              'Advance entry — saved for ${DateFormat('MMM dd').format(date)}',
+              'Advance entry — saved for ${formatAdvanceDate(date)}',
               style: TextStyle(fontSize: 13, color: AppColors.of(context).textSecondary),
             ),
           ),

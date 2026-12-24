@@ -3,10 +3,14 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import '../providers/bike_provider.dart';
+import '../providers/entry_settings.dart';
 import '../models/odometer_entry.dart';
 import '../utils/app_colors.dart';
 import '../utils/entry_date.dart';
 import '../utils/note_suggestion.dart';
+import '../utils/odometer_input.dart';
+import '../utils/ride_distance.dart';
+import 'entry_sheet_writer.dart';
 import 'advance_entry_notice.dart';
 
 class AddOdometerSheet extends StatefulWidget {
@@ -18,7 +22,11 @@ class AddOdometerSheet extends StatefulWidget {
   State<AddOdometerSheet> createState() => _AddOdometerSheetState();
 }
 
-class _AddOdometerSheetState extends State<AddOdometerSheet> {
+/// A gap this long between two readings is more likely a typo: last digits
+/// just below the current reading roll over to the next thousand.
+const double _unlikelyJumpKm = 500;
+
+class _AddOdometerSheetState extends State<AddOdometerSheet> with EntrySheetWriter {
   final _readingController = TextEditingController();
   final _noteController = TextEditingController();
   late DateTime _selectedDate;
@@ -27,6 +35,14 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
   TextEditingController? _autocompleteController;
   final _readingFocusNode = FocusNode();
   bool _timeEdited = false;
+
+  /// Values last filled in automatically; one still in its field has not been
+  /// changed by the user and may be replaced.
+  String _autoReading = '';
+  String _autoNote = '';
+
+  /// The user's choice for the "also add the next entry" switch, if made.
+  bool? _addAdvanceChoice;
 
   bool get _isEditing => widget.entry != null;
 
@@ -43,32 +59,8 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
     } else {
       _selectedDate = DateTime.now();
       _selectedTime = TimeOfDay.now();
-
-      final provider = context.read<BikeProvider>();
-      final now = DateTime.now();
-      final dayStart = todayStart();
-      // Bounded by tomorrow so an advance entry isn't mistaken for today's
-      final todayEntries = provider.odometerEntries
-          .where((e) => !e.date.isBefore(dayStart) && e.date.isBefore(tomorrowStart()))
-          .toList()
-        ..sort((a, b) => a.date.compareTo(b.date));
-      final hasTodayEntry = todayEntries.isNotEmpty;
-
-      // Auto-fill odometer with previous day's last reading if no entry today
-      final baseline = provider.odometerAsOf(now);
-      if (!hasTodayEntry && baseline > 0) {
-        final lastDigits = baseline % 1000;
-        _readingController.text = lastDigits.toStringAsFixed(1);
-      }
-
-      // Auto-fill note
-      final suggestedNote = suggestedOdometerNote(
-        entries: provider.odometerEntries,
-        now: now,
-      );
-      if (suggestedNote != null) {
-        _noteController.text = suggestedNote;
-      }
+      _fillReading();
+      _fillNote();
     }
 
     _readingFocusNode.addListener(() {
@@ -86,28 +78,83 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
     super.dispose();
   }
 
-  /// Auto-insert decimal before last digit when 4+ digits entered
-  /// e.g. "4200" → "420.0", "4185" → "418.5"
-  void _autoFormatReading() {
-    final text = _readingController.text.trim();
-    if (text.isEmpty || text.contains('.')) return;
-
-    if (text.length >= 4) {
-      final formatted = '${text.substring(0, text.length - 1)}.${text[text.length - 1]}';
-      _readingController.text = formatted;
-      setState(() {});
-    }
+  /// Prefills the last known reading for a day without entries. An advance
+  /// entry is only an estimate, so another one is not built on it.
+  void _fillReading() {
+    if (_isEditing || _readingController.text != _autoReading) return;
+    final provider = context.read<BikeProvider>();
+    final baseline = _baselineReading(provider);
+    final skip = provider.hasOdometerEntryOn(_selectedDate) ||
+        isAdvanceEntryDate(_selectedDate) &&
+            provider.odometerEntries.any((e) => isAdvanceEntryDate(e.date));
+    _autoReading = skip || baseline <= 0 ? '' : (baseline % 1000).toStringAsFixed(1);
+    _readingController.text = _autoReading;
   }
 
-  /// Get the entered value with auto-decimal applied
-  double? _getEnteredValue() {
+  String? _suggestNote(List<OdometerEntry> entries, DateTime date, {bool startAdded = false}) =>
+      suggestedOdometerNote(
+        entries: entries,
+        now: date,
+        rules: context.read<EntrySettings>().noteRules,
+        startAdded: startAdded,
+      );
+
+  void _fillNote() {
+    if (_isEditing || _noteController.text != _autoNote) return;
+    final entries = context.read<BikeProvider>().odometerEntries;
+    _autoNote = _suggestNote(entries, _entryDateTime, startAdded: _dayStartEntry() != null) ?? '';
+    _noteController.text = _autoNote;
+    // The visible field is Autocomplete's own controller, which only syncs
+    // the other way
+    _autocompleteController?.text = _autoNote;
+  }
+
+  /// The previous day's last reading, to be added as the first entry of a day
+  /// that has none yet — or null if that does not apply to what is typed.
+  OdometerEntry? _dayStartEntry() {
+    if (_isEditing || context.read<EntrySettings>().dayStart != DayStartMode.onAdd) return null;
+    final provider = context.read<BikeProvider>();
+    final date = _entryDateTime;
+    final midnight = DateUtils.dateOnly(date);
+    if (isAdvanceEntryDate(date) || date == midnight || provider.hasOdometerEntryOn(date)) return null;
+
+    final previous = provider.odometerAsOf(midnight);
+    final reading = _getFullReading(provider);
+    if (previous <= 0 || reading == null || !_isInputComplete || reading <= previous) return null;
+
+    final start = context.read<EntrySettings>().dayStartFor(date);
+    return OdometerEntry(
+      date: start,
+      reading: previous,
+      note: _suggestNote(provider.odometerEntries, start),
+    );
+  }
+
+  /// Day an advance entry can be added for along with this one: offered for
+  /// today's evening entries while that day is still empty.
+  DateTime? get _advanceDay {
+    final settings = context.read<EntrySettings>();
+    if (_isEditing || !DateUtils.isSameDay(_selectedDate, DateTime.now())) return null;
+    if (_selectedTime.hour * 60 + _selectedTime.minute < settings.advanceOfferFrom) return null;
+    final day = settings.latestDate;
+    final provider = context.read<BikeProvider>();
+    // Not needed while away: the entry for the return day is already there
+    if (provider.hasOdometerEntryOn(day) || provider.plannedReturn(day) != null) return null;
+    return day;
+  }
+
+  bool get _addAdvance => _addAdvanceChoice ?? context.read<EntrySettings>().autoAdvance;
+
+  /// Shows the implied decimal once four digits are entered, e.g. "4200" →
+  /// "420.0". A first reading is left alone: there is nothing to complete it
+  /// from, so it is taken as typed.
+  void _autoFormatReading() {
     final text = _readingController.text.trim();
-    if (text.isEmpty) return null;
-    // If no decimal and 4+ digits, insert before last digit
-    if (!text.contains('.') && text.length >= 4) {
-      return double.tryParse('${text.substring(0, text.length - 1)}.${text[text.length - 1]}');
-    }
-    return double.tryParse(text);
+    final hasReference = _isEditing || _baselineReading(context.read<BikeProvider>()) > 0;
+    if (!hasReference || text.contains('.') || text.length < 4 || isFullOdometerInput(text)) return;
+
+    _readingController.text = '${text.substring(0, text.length - 1)}.${text[text.length - 1]}';
+    setState(() {});
   }
 
   /// Seconds the entry is stored with. A hand-picked time means the user chose
@@ -123,39 +170,23 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
         second: _entrySecond,
       );
 
+  List<OdometerEntry> _otherEntries(BikeProvider provider) =>
+      provider.odometerEntries.where((e) => e.id == null || e.id != widget.entry?.id).toList();
+
   /// Reading to build on — the latest one recorded at or before the selected
   /// date, so an advance entry doesn't skew an entry added for an earlier day.
   double _baselineReading(BikeProvider provider) =>
-      provider.odometerAsOf(_entryDateTime);
+      highestReadingAsOf(_otherEntries(provider), _entryDateTime);
 
-  /// Calculate full reading from the entered last digits
-  double? _getFullReading(BikeProvider provider) {
-    final entered = _getEnteredValue();
-    if (entered == null) return null;
-
-    if (_isEditing) {
-      // Use the original reading's prefix
-      final prefix = (widget.entry!.reading / 1000).floor() * 1000;
-      final full = prefix + entered;
-      // If the result is less than (prefix), it means rollover
-      if (full < widget.entry!.reading - 999) {
-        return prefix + 1000 + entered;
-      }
-      return full;
-    }
-
-    final current = _baselineReading(provider);
-    if (current <= 0) return entered; // No previous reading, use as-is
-
-    final prefix = (current / 1000).floor() * 1000;
-    final full = prefix + entered;
-
-    // If calculated < current, the odometer rolled over to next thousand
-    if (full < current) {
-      return prefix + 1000 + entered;
-    }
-    return full;
-  }
+  /// The full reading meant by what has been typed so far.
+  double? _getFullReading(BikeProvider provider) => resolveOdometerInput(
+        _readingController.text,
+        previous: _baselineReading(provider),
+        original: widget.entry?.reading,
+        next: _isEditing
+            ? lowestEntryAfterIn(_otherEntries(provider), _entryDateTime)?.reading
+            : null,
+      );
 
   bool get _isInputComplete {
     final text = _readingController.text.trim();
@@ -163,23 +194,10 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
   }
 
   String _getPrefix(BikeProvider provider) {
-    if (_isEditing) {
-      return (widget.entry!.reading / 1000).floor().toString();
-    }
-    final current = _baselineReading(provider);
-    if (current <= 0) return '';
-    // Only recalculate prefix when input is complete (4+ digits or has decimal)
-    if (_isInputComplete) {
-      final entered = _getEnteredValue();
-      if (entered != null) {
-        final prefix = (current / 1000).floor() * 1000;
-        final full = prefix + entered;
-        if (full < current) {
-          return ((prefix / 1000).floor() + 1).toString();
-        }
-      }
-    }
-    return (current / 1000).floor().toString();
+    final reference = widget.entry?.reading ?? _baselineReading(provider);
+    // Only recalculate the prefix once the input is complete
+    final full = _isInputComplete ? _getFullReading(provider) : null;
+    return ((full ?? reference) / 1000).floor().toString();
   }
 
   @override
@@ -187,6 +205,7 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
     final provider = context.read<BikeProvider>();
     final lastReading = _baselineReading(provider);
     final fullReading = _getFullReading(provider);
+    final dayStart = _dayStartEntry();
 
     return Container(
       padding: const EdgeInsets.only(left: 24, right: 24, top: 16, bottom: 24),
@@ -208,7 +227,7 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
                     color: const Color(0xFF2196F3).withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: const Icon(Icons.speed, color: Color(0xFF2196F3)),
+                  child: Icon(Icons.speed, color: AppColors.of(context).ink(const Color(0xFF2196F3))),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -219,9 +238,9 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
                 ),
                 IconButton(
                   onPressed: () => Navigator.pop(context),
-                  icon: Icon(Icons.close, color: AppColors.of(context).textTertiary),
+                  icon: Icon(Icons.close, color: AppColors.of(context).closeButtonIcon),
                   style: IconButton.styleFrom(
-                    backgroundColor: AppColors.of(context).divider,
+                    backgroundColor: AppColors.of(context).closeButtonBg,
                     padding: const EdgeInsets.all(6),
                     minimumSize: const Size(32, 32),
                   ),
@@ -264,7 +283,9 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
             Row(
               children: [
                 Text(
-                  'Enter last 4 digits (with decimal)',
+                  lastReading > 0 || _isEditing
+                      ? 'Enter last 4 digits (with decimal)'
+                      : 'Enter the full reading on your meter',
                   style: TextStyle(fontSize: 13, color: AppColors.of(context).textTertiary),
                 ),
                 const SizedBox(width: 4),
@@ -274,15 +295,15 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
                       context: context,
                       builder: (_) => AlertDialog(
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                        title: const Row(
+                        title: Row(
                           children: [
-                            Icon(Icons.help_outline, color: Color(0xFF2196F3), size: 22),
+                            Icon(Icons.help_outline, color: AppColors.of(context).ink(const Color(0xFF2196F3)), size: 22),
                             SizedBox(width: 8),
                             Text('How it works', style: TextStyle(fontSize: 16)),
                           ],
                         ),
                         content: const Text(
-                          'Just enter the last digits you see on your bike meter (e.g., 406.0).\n\n'
+                          'Just enter the last digits you see on your bike meter (e.g., 406.0), or the full reading.\n\n'
                           'The prefix number is auto-calculated from your current odometer reading.\n\n'
                           'If the digits are less than current, it automatically detects the rollover.',
                           style: TextStyle(fontSize: 14, height: 1.5),
@@ -306,20 +327,29 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
               children: [
                 // Auto prefix
                 if (lastReading > 0 || _isEditing)
-                  Container(
+                  // Faded once a full reading is typed, as it no longer applies
+                  Opacity(
+                    opacity: isFullOdometerInput(_readingController.text) ? 0.3 : 1,
+                    child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
                     decoration: BoxDecoration(
                       color: const Color(0xFF2196F3).withValues(alpha: 0.08),
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: const Color(0xFF2196F3).withValues(alpha: 0.2)),
                     ),
-                    child: Text(
-                      _getPrefix(provider),
-                      style: const TextStyle(
-                        fontSize: 28,
-                        fontWeight: FontWeight.bold,
-                        color: Color(0xFF2196F3),
+                    // Shrinks rather than pushing the field off the screen
+                    constraints: const BoxConstraints(maxWidth: 120),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        _getPrefix(provider),
+                        style: TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.bold,
+                          color: AppColors.of(context).ink(const Color(0xFF2196F3)),
+                        ),
                       ),
+                    ),
                     ),
                   ),
                 if (lastReading > 0 || _isEditing)
@@ -330,9 +360,9 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
                     controller: _readingController,
                     focusNode: _readingFocusNode,
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[\d.]'))],
+                    inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[\d.]')), odometerLimit],
                     style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
-                    onChanged: (_) => setState(() {}),
+                    onChanged: (_) => setState(_fillNote),
                     decoration: InputDecoration(
                       hintText: '000.0',
                       hintStyle: TextStyle(color: AppColors.of(context).border, fontSize: 28, fontWeight: FontWeight.bold),
@@ -359,7 +389,7 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
             ),
 
             // Calculated full reading display
-            if (fullReading != null && _isInputComplete) ...[
+            if (fullReading != null && (_isInputComplete || lastReading <= 0)) ...[
               const SizedBox(height: 12),
               Container(
                 width: double.infinity,
@@ -371,12 +401,16 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
                 ),
                 child: Row(
                   children: [
-                    Icon(Icons.check_circle_outline, size: 18, color: const Color(0xFF388E3C)),
+                    Icon(Icons.check_circle_outline, size: 18, color: AppColors.of(context).ink(const Color(0xFF388E3C))),
                     const SizedBox(width: 8),
                     Text('Full reading: ', style: TextStyle(fontSize: 13, color: AppColors.of(context).textSecondary)),
-                    Text(
-                      '${NumberFormat('#,##0.0').format(fullReading)} km',
-                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF388E3C)),
+                    Flexible(
+                      child: Text(
+                        '${NumberFormat('#,##0.0').format(fullReading)} km',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppColors.of(context).ink(const Color(0xFF388E3C))),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ],
                 ),
@@ -385,6 +419,31 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
 
             const SizedBox(height: 16),
             _buildNoteField(provider),
+            if (dayStart != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                "Also adds the day's start: ${NumberFormat('#,##0.0').format(dayStart.reading)} km "
+                'at ${DateFormat('h:mm a').format(dayStart.date)}',
+                style: TextStyle(fontSize: 12, color: AppColors.of(context).textTertiary),
+              ),
+            ],
+            if (_advanceDay case final day?)
+              Material(
+                type: MaterialType.transparency,
+                child: SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  'Also add entry for ${DateFormat('EEE, MMM dd').format(day)}',
+                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  'Same reading, as the start of that day',
+                  style: TextStyle(fontSize: 12, color: AppColors.of(context).textTertiary),
+                ),
+                value: _addAdvance,
+                onChanged: (v) => setState(() => _addAdvanceChoice = v),
+                ),
+              ),
             if (_errorText != null) ...[
               const SizedBox(height: 12),
               Container(
@@ -397,12 +456,12 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
                 ),
                 child: Row(
                   children: [
-                    Icon(Icons.error_outline, size: 18, color: Colors.red.shade400),
+                    Icon(Icons.error_outline, size: 18, color: AppColors.of(context).ink(Colors.red)),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         _errorText!,
-                        style: TextStyle(fontSize: 13, color: Colors.red.shade700),
+                        style: TextStyle(fontSize: 13, color: AppColors.of(context).ink(Colors.red)),
                       ),
                     ),
                   ],
@@ -420,8 +479,8 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
                       icon: const Icon(Icons.delete_outline, size: 20),
                       label: const Text('Delete'),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.red,
-                        side: const BorderSide(color: Colors.red),
+                        foregroundColor: AppColors.of(context).ink(Colors.red),
+                        side: BorderSide(color: AppColors.of(context).ink(Colors.red)),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                       ),
                     ),
@@ -565,57 +624,27 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
   }
 
   Future<void> _pickDate() async {
-    final date = await showEntryDatePicker(context, _selectedDate);
+    final settings = context.read<EntrySettings>();
+    final date = await showEntryDatePicker(
+      context,
+      _selectedDate,
+      daysOff: settings.daysOff,
+      nextMonthFrom: settings.nextMonthFrom,
+      // The entry for a return day can be moved if plans change
+      anyFutureDay: _isEditing && DateUtils.dateOnly(widget.entry!.date).isAfter(settings.latestDate),
+    );
     if (date == null) return;
 
     setState(() {
       _selectedDate = date;
-      // Advance entries default to an AM timestamp, unless the user already
-      // picked a time by hand.
-      if (!_isEditing && isAdvanceEntryDate(date) && !_timeEdited) {
-        _selectedTime = TimeOfDay(hour: _selectedTime.hour % 12, minute: _selectedTime.minute);
+      // Advance entries move to the morning, unless a time was picked by hand
+      if (!_isEditing && !_timeEdited) {
+        final now = TimeOfDay.now();
+        _selectedTime = isAdvanceEntryDate(date) ? settings.advanceTime(now) : now;
       }
-      // Autofill with the last known reading when switching to an advance
-      // (future-dated) entry, unless the user already typed something or an
-      // advance entry already exists (its reading is only an estimate, so it
-      // shouldn't be chained into as a baseline for another advance entry).
-      final provider = context.read<BikeProvider>();
-      final hasAdvanceEntry = provider.odometerEntries.any((e) => isAdvanceEntryDate(e.date));
-      if (!_isEditing &&
-          isAdvanceEntryDate(date) &&
-          _readingController.text.trim().isEmpty &&
-          !hasAdvanceEntry) {
-        final baseline = _baselineReading(provider);
-        if (baseline > 0) {
-          _readingController.text = (baseline % 1000).toStringAsFixed(1);
-        }
-      }
-      // Same idea for the note: carry over the last entry's note instead of
-      // the return-ride suggestion, which is keyed off the current time of
-      // day rather than the advance entry's date.
-      if (!_isEditing &&
-          isAdvanceEntryDate(date) &&
-          _noteController.text.trim().isEmpty &&
-          !hasAdvanceEntry) {
-        final lastNote = _lastNoteAsOf(provider, _entryDateTime);
-        if (lastNote != null) {
-          _noteController.text = lastNote;
-          // The visible field is Autocomplete's own internal controller, not
-          // _noteController directly (that only syncs the other way), so it
-          // needs updating too or the note only shows up after saving.
-          _autocompleteController?.text = lastNote;
-        }
-      }
+      _fillReading();
+      _fillNote();
     });
-  }
-
-  /// Note of the most recent entry at or before [dateTime], if any.
-  String? _lastNoteAsOf(BikeProvider provider, DateTime dateTime) {
-    final priorEntries = provider.odometerEntries.where((e) => !e.date.isAfter(dateTime)).toList()
-      ..sort((a, b) => a.date.compareTo(b.date));
-    if (priorEntries.isEmpty) return null;
-    final note = priorEntries.last.note?.trim();
-    return (note == null || note.isEmpty) ? null : note;
   }
 
   Future<void> _pickTime() async {
@@ -624,6 +653,8 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
       setState(() {
         _selectedTime = time;
         _timeEdited = true;
+        _fillReading();
+        _fillNote();
       });
     }
   }
@@ -639,37 +670,33 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
+            style: TextButton.styleFrom(foregroundColor: AppColors.of(context).ink(Colors.red)),
             child: const Text('Delete'),
           ),
         ],
       ),
     );
-    if (confirmed == true) {
-      context.read<BikeProvider>().deleteOdometerEntry(widget.entry!.id!);
-      if (context.mounted) Navigator.pop(context);
-    }
+    if (confirmed != true || !context.mounted) return;
+    final provider = context.read<BikeProvider>();
+    await writeAndClose(
+      () => provider.deleteOdometerEntry(widget.entry!.id!),
+      failureMessage: "Couldn't delete this entry. Please try again.",
+      onError: (message) => setState(() => _errorText = message),
+    );
   }
 
-  /// Asks before saving a reading that would leave an already-recorded later
-  /// entry below it. Returns true to go ahead.
-  Future<bool> _confirmOvertakingLaterEntry(
-    OdometerEntry later,
-    double reading,
-  ) async {
+  /// Asks before saving a reading that is out of order with another entry or
+  /// an unlikely jump from it. Returns true to go ahead.
+  Future<bool> _confirmUnusual({
+    required String title,
+    required String message,
+  }) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Text('Higher than a later entry'),
-        content: Text(
-          'The entry dated ${DateFormat('MMM dd').format(later.date)} already reads '
-          '${later.reading.toStringAsFixed(1)} km.\n\n'
-          'Saving ${reading.toStringAsFixed(1)} km here leaves that later entry below '
-          'this one. If it was recorded in advance, edit it afterwards so the '
-          'readings stay in order.',
-          style: const TextStyle(fontSize: 14, height: 1.5),
-        ),
+        title: Text(title),
+        content: Text(message, style: const TextStyle(fontSize: 14, height: 1.5)),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -695,6 +722,11 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
       return;
     }
 
+    if (fullReading > kMaxOdometer) {
+      setState(() => _errorText = kOdometerTooHigh);
+      return;
+    }
+
     final baseline = _baselineReading(provider);
     if (!_isEditing && fullReading < baseline) {
       setState(() => _errorText = 'Reading ${fullReading.toStringAsFixed(1)} must be > current (${baseline.toStringAsFixed(1)} km)');
@@ -704,9 +736,50 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
     // A later entry reading lower than this one is impossible for an odometer,
     // but the later entry is usually an advance estimate while this is the
     // actual meter reading — so confirm rather than refuse.
-    final later = provider.lowestEntryAfter(_entryDateTime);
-    if (!_isEditing && later != null && fullReading > later.reading) {
-      final proceed = await _confirmOvertakingLaterEntry(later, fullReading);
+    // Edits that leave the reading and time alone are not asked about.
+    final positionChanged = !_isEditing ||
+        fullReading != widget.entry!.reading ||
+        _entryDateTime != widget.entry!.date;
+    var others = _otherEntries(provider);
+    var later = lowestEntryAfterIn(others, _entryDateTime);
+    // Advance entries that just repeat the last reading follow it, instead of
+    // ending up below the new one
+    final advanceCopies = <OdometerEntry>[];
+    while (later != null &&
+        isAdvanceEntryDate(later.date) &&
+        !isAdvanceEntryDate(_selectedDate) &&
+        later.reading == (_isEditing ? widget.entry!.reading : baseline) &&
+        later.reading != fullReading) {
+      final copy = later.copyWith(reading: fullReading);
+      advanceCopies.add(copy);
+      others = others.where((e) => e.id != copy.id).toList();
+      later = lowestEntryAfterIn(others, _entryDateTime);
+    }
+    if (positionChanged && later != null && fullReading > later.reading) {
+      final proceed = await _confirmUnusual(
+        title: 'Higher than a later entry',
+        message: 'The entry dated ${DateFormat('MMM dd').format(later.date)} already reads '
+            '${later.reading.toStringAsFixed(1)} km.\n\n'
+            'Saving ${fullReading.toStringAsFixed(1)} km here leaves that later entry below '
+            'this one. If it was recorded in advance, edit it afterwards so the '
+            'readings stay in order.',
+      );
+      if (!proceed || !mounted) return;
+    } else if (positionChanged && baseline > 0 && fullReading - baseline > _unlikelyJumpKm) {
+      final proceed = await _confirmUnusual(
+        title: 'Is this reading right?',
+        message: '${fullReading.toStringAsFixed(1)} km is '
+            '${(fullReading - baseline).toStringAsFixed(1)} km more than the reading '
+            'before it (${baseline.toStringAsFixed(1)} km).',
+      );
+      if (!proceed || !mounted) return;
+    }
+    if (_isEditing && positionChanged && fullReading < baseline) {
+      final proceed = await _confirmUnusual(
+        title: 'Lower than an earlier entry',
+        message: 'An earlier entry already reads ${baseline.toStringAsFixed(1)} km, '
+            'so ${fullReading.toStringAsFixed(1)} km would be out of order.',
+      );
       if (!proceed || !mounted) return;
     }
 
@@ -717,31 +790,42 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> {
 
     setState(() => _errorText = null);
 
-    final dateTime = _entryDateTime;
-
-    if (_isEditing) {
-      provider.updateOdometerEntry(OdometerEntry(
-        id: widget.entry!.id,
-        date: dateTime,
+    final entry = OdometerEntry(
+      id: widget.entry?.id,
+      date: _entryDateTime,
+      reading: fullReading,
+      note: _noteController.text.isNotEmpty ? _noteController.text : null,
+      createdAt: widget.entry?.createdAt,
+    );
+    final start = _dayStartEntry();
+    final advanceDay = _addAdvance ? _advanceDay : null;
+    OdometerEntry? advance;
+    if (advanceDay != null) {
+      final date = composeEntryDateTime(
+        date: advanceDay,
+        time: context.read<EntrySettings>().advanceTime(_selectedTime),
+      );
+      advance = OdometerEntry(
+        date: date,
         reading: fullReading,
-        note: _noteController.text.isNotEmpty ? _noteController.text : null,
-        createdAt: widget.entry!.createdAt,
-      ));
-    } else {
-      provider.addOdometerEntry(OdometerEntry(
-        date: dateTime,
-        reading: fullReading,
-        note: _noteController.text.isNotEmpty ? _noteController.text : null,
-      ));
+        note: _suggestNote([...provider.odometerEntries, ?start, entry], date),
+      );
     }
 
-    Navigator.pop(context);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(_isEditing ? 'Reading updated' : 'Reading saved: ${fullReading.toStringAsFixed(1)} km'),
-        backgroundColor: const Color(0xFF388E3C),
-        duration: const Duration(seconds: 2),
+    await writeAndClose(
+      () => provider.saveOdometerEntries(
+        [?start, if (!_isEditing) entry, ?advance],
+        update: [if (_isEditing) entry, ...advanceCopies],
       ),
+      failureMessage: "Couldn't save. Check that the phone has free space, then try again.",
+      onError: (message) => setState(() => _errorText = message),
+      successMessage: [
+        _isEditing ? 'Reading updated' : 'Reading saved: ${fullReading.toStringAsFixed(1)} km',
+        if (start != null) "day's start added",
+        if (advance != null) 'entry added for ${formatAdvanceDate(advance.date)}',
+        if (advanceCopies.isNotEmpty)
+          advanceCopies.length == 1 ? 'advance entry updated to match' : 'advance entries updated to match',
+      ].join(' • '),
     );
   }
 }

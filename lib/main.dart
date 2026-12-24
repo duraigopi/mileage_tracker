@@ -1,16 +1,19 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'package:local_auth/local_auth.dart';
-import 'package:local_auth_android/local_auth_android.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'providers/bike_provider.dart';
+import 'providers/entry_settings.dart';
 import 'providers/theme_provider.dart';
 import 'screens/home_screen.dart';
 import 'screens/analytics_screen.dart';
 import 'screens/history_screen.dart';
 import 'screens/settings_screen.dart';
 import 'services/notification_service.dart';
+import 'utils/app_colors.dart';
+import 'widgets/app_lock.dart';
 import 'widgets/add_odometer_sheet.dart';
 import 'widgets/add_fuel_sheet.dart';
 import 'widgets/add_maintenance_sheet.dart';
@@ -28,11 +31,14 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
-        ChangeNotifierProvider(create: (_) => BikeProvider()..loadData()),
+        ChangeNotifierProvider(create: (_) => BikeProvider()),
+        ChangeNotifierProvider(create: (_) => EntrySettings()),
         ChangeNotifierProvider(create: (_) => ThemeProvider()),
       ],
-      child: Consumer<ThemeProvider>(
+      child: AppLock(
+        builder: (context, cover) => Consumer<ThemeProvider>(
         builder: (context, themeProvider, _) => MaterialApp(
+        builder: cover,
         title: 'RideLog',
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
@@ -40,6 +46,7 @@ class MyApp extends StatelessWidget {
           brightness: Brightness.light,
           colorSchemeSeed: const Color(0xFF1B5E20),
           scaffoldBackgroundColor: const Color(0xFFF5F5F5),
+          cardColor: Colors.white,
           appBarTheme: const AppBarTheme(
             backgroundColor: Colors.white,
             surfaceTintColor: Colors.white,
@@ -55,7 +62,7 @@ class MyApp extends StatelessWidget {
           bottomNavigationBarTheme: const BottomNavigationBarThemeData(
             backgroundColor: Colors.white,
             selectedItemColor: Color(0xFF1B5E20),
-            unselectedItemColor: Color(0xFF9E9E9E),
+            unselectedItemColor: Color(0xFF6E6E6E),
             type: BottomNavigationBarType.fixed,
             elevation: 8,
             selectedLabelStyle: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
@@ -81,14 +88,17 @@ class MyApp extends StatelessWidget {
           bottomNavigationBarTheme: const BottomNavigationBarThemeData(
             backgroundColor: Color(0xFF1E1E1E),
             selectedItemColor: Color(0xFF4CAF50),
-            unselectedItemColor: Color(0xFF757575),
+            unselectedItemColor: Color(0xFF9E9E9E),
             type: BottomNavigationBarType.fixed,
             elevation: 8,
+            selectedLabelStyle: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            unselectedLabelStyle: TextStyle(fontSize: 12),
           ),
           cardColor: const Color(0xFF1E1E1E),
         ),
         themeMode: themeProvider.themeMode,
         home: const MainShell(),
+        ),
         ),
       ),
     );
@@ -102,80 +112,40 @@ class MainShell extends StatefulWidget {
   State<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
+class _MainShellState extends State<MainShell> {
   int _currentIndex = 0;
-  bool _locked = false;
-  bool _authenticating = false;
-  bool _wasInBackground = false;
-  final _auth = LocalAuthentication();
 
   bool _historySearchActive = false;
   bool _notificationRationaleChecked = false;
 
+  /// Reloads on return from the background: the day may have changed since,
+  /// which moves today's figures and can make a service reminder due.
+  late final AppLifecycleListener _lifecycle;
+
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _checkLockOnStart();
+    _lifecycle = AppLifecycleListener(onRestart: _refresh);
+    // Loading notifies listeners, which is not allowed during a build
+    WidgetsBinding.instance.addPostFrameCallback((_) => _refresh());
+  }
+
+  Future<void> _refresh() async {
+    final provider = context.read<BikeProvider>();
+    final settings = context.read<EntrySettings>();
+    await provider.loadData();
+    unawaited(provider.notifyServicesDue());
+    final added = await provider.addDayStartOnOpen(settings);
+    if (added == null || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text("Added today's start: ${added.toStringAsFixed(1)} km")),
+    );
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
+    _lifecycle.dispose();
     super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) {
-      _wasInBackground = true;
-    } else if (state == AppLifecycleState.resumed && _wasInBackground) {
-      _wasInBackground = false;
-      _checkLockOnStart();
-    }
-  }
-
-  Future<void> _checkLockOnStart() async {
-    if (_authenticating) return;
-    final prefs = await SharedPreferences.getInstance();
-    final enabled = prefs.getBool('fingerprint_enabled') ?? false;
-    if (!enabled || !_locked && !_wasInBackground && prefs.getBool('fingerprint_enabled') == null) return;
-    if (!enabled) return;
-
-    setState(() => _locked = true);
-    _authenticate();
-  }
-
-  Future<void> _authenticate() async {
-    if (_authenticating) return;
-    _authenticating = true;
-    try {
-      final authenticated = await _auth.authenticate(
-        localizedReason: ' ',
-        options: const AuthenticationOptions(biometricOnly: false),
-        authMessages: [
-          const AndroidAuthMessages(
-            biometricHint: '',
-            biometricNotRecognized: 'Try again',
-            biometricRequiredTitle: 'Unlock',
-            biometricSuccess: 'Done',
-            cancelButton: 'Cancel',
-            deviceCredentialsRequiredTitle: 'Unlock',
-            deviceCredentialsSetupDescription: '',
-            goToSettingsButton: 'Settings',
-            goToSettingsDescription: '',
-            signInTitle: 'Unlock',
-          ),
-        ],
-      );
-      if (authenticated && mounted) {
-        setState(() => _locked = false);
-      }
-    } catch (_) {
-      // Auth failed or cancelled — stay locked
-    } finally {
-      _authenticating = false;
-    }
   }
 
   void _switchToTab(int index) {
@@ -220,37 +190,6 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    if (_locked) {
-      return Scaffold(
-        backgroundColor: const Color(0xFF1B5E20),
-        body: Column(
-          children: [
-            Expanded(
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(24),
-                      child: Image.asset('assets/icon.png', width: 80, height: 80),
-                    ),
-                    const SizedBox(height: 16),
-                    const Text('RideLog', style: TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
-                  ],
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(bottom: 60),
-              child: IconButton(
-                onPressed: _authenticate,
-                icon: const Icon(Icons.fingerprint, size: 56, color: Colors.white),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
     if (!_notificationRationaleChecked) {
       _notificationRationaleChecked = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => _maybeShowNotificationRationale());
@@ -308,9 +247,9 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
               onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen())),
               tooltip: 'Settings',
             ),
-            const Padding(
+            Padding(
               padding: EdgeInsets.only(right: 8),
-              child: Icon(Icons.two_wheeler, size: 26, color: Color(0xFF1B5E20)),
+              child: Icon(Icons.two_wheeler, size: 26, color: AppColors.of(context).ink(const Color(0xFF1B5E20))),
             ),
           ],
           if (_currentIndex == 2)
@@ -321,7 +260,9 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
             ),
         ],
       ),
-      body: screens[_currentIndex],
+      body: context.select<BikeProvider, bool>((p) => p.loadFailed)
+          ? _buildLoadError()
+          : screens[_currentIndex],
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: _currentIndex,
         onTap: _switchToTab,
@@ -339,6 +280,32 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         child: const Icon(Icons.add, size: 28),
       ),
     ),
+    );
+  }
+
+  Widget _buildLoadError() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.error_outline, size: 64, color: AppColors.of(context).ink(Colors.red)),
+            const SizedBox(height: 16),
+            const Text("Couldn't load your entries", style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            const Text(
+              'This does not mean they were deleted. If trying again does not help, restart the app.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: () => context.read<BikeProvider>().loadData(),
+              child: const Text('Try again'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -402,6 +369,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   Widget _buildEntryOption({
     required IconData icon, required String label, required Color color, required VoidCallback onTap,
   }) {
+    color = AppColors.of(context).ink(color);
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(20),

@@ -9,12 +9,19 @@ const String kOdometerSection = '=== ODOMETER READINGS ===';
 const String kFuelSection = '=== FUEL ENTRIES ===';
 const String kMaintenanceSection = '=== MAINTENANCE ===';
 const String kSummarySection = '=== SUMMARY ===';
+const String kSettingsSection = '=== SETTINGS ===';
+const String kAppSection = '=== APP ===';
 
 final DateFormat _dateFormat = DateFormat('dd-MM-yyyy');
 final DateFormat _timeFormat = DateFormat('HH:mm:ss');
-final DateFormat _dateTimeFormat = DateFormat('dd-MM-yyyy HH:mm:ss');
-// Files exported before entries carried seconds
-final DateFormat _legacyDateTimeFormat = DateFormat('dd-MM-yyyy HH:mm');
+final DateFormat _createdFormat = DateFormat('dd-MM-yyyy HH:mm:ss');
+
+// Backups are day-month-year. A spreadsheet may change the separators, drop
+// leading zeros or shorten the year, but keeps that order.
+final RegExp _dayFirstDate = RegExp(r'^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})$');
+final RegExp _isoDate = RegExp(r'^(\d{4})-(\d{1,2})-(\d{1,2})$');
+// Files exported before entries carried seconds have HH:mm only
+final RegExp _time = RegExp(r'^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp])[Mm])?$');
 
 /// Everything parsed out of a backup file, plus any rows that could not be read.
 class CsvImportData {
@@ -23,11 +30,15 @@ class CsvImportData {
   final List<MaintenanceEntry> maintenance;
   final List<String> errors;
 
+  /// App settings by name; empty in files exported before these were saved.
+  final Map<String, String> settings;
+
   const CsvImportData({
     this.odometer = const [],
     this.fuel = const [],
     this.maintenance = const [],
     this.errors = const [],
+    this.settings = const {},
   });
 
   int get total => odometer.length + fuel.length + maintenance.length;
@@ -78,17 +89,20 @@ List<String> splitCsvLine(String line) {
 }
 
 /// Builds the backup file. Readable in a spreadsheet, and complete enough to
-/// restore from — every entry carries its own date and time.
+/// restore from — every entry carries its own date and time. [app] details are
+/// for the reader only; [settings] are restored on import.
 String buildCsv({
   required List<OdometerEntry> odometer,
   required List<FuelEntry> fuel,
   required List<MaintenanceEntry> maintenance,
   Map<String, String> summary = const {},
+  Map<String, String> settings = const {},
+  Map<String, String> app = const {},
 }) {
   final buffer = StringBuffer();
 
   buffer.writeln(kOdometerSection);
-  buffer.writeln('Date,Time,Reading (km),Note');
+  buffer.writeln('Date,Time,Reading (km),Note,Created');
   final odoSorted = List<OdometerEntry>.from(odometer)
     ..sort((a, b) => a.date.compareTo(b.date));
   for (final e in odoSorted) {
@@ -97,12 +111,13 @@ String buildCsv({
       _timeFormat.format(e.date),
       e.reading,
       _escape(e.note),
+      _createdFormat.format(e.createdAt),
     ].join(','));
   }
 
   buffer.writeln();
   buffer.writeln(kFuelSection);
-  buffer.writeln('Date,Time,Odometer (km),Liters,Rate,Amount,Note');
+  buffer.writeln('Date,Time,Odometer (km),Liters,Rate,Amount,Note,Created');
   final fuelSorted = List<FuelEntry>.from(fuel)
     ..sort((a, b) => a.date.compareTo(b.date));
   for (final e in fuelSorted) {
@@ -110,16 +125,17 @@ String buildCsv({
       _dateFormat.format(e.date),
       _timeFormat.format(e.date),
       e.odometerReading,
-      e.liters.toStringAsFixed(2),
+      e.liters,
       e.pricePerLiter,
       e.totalCost,
       _escape(e.note),
+      _createdFormat.format(e.createdAt),
     ].join(','));
   }
 
   buffer.writeln();
   buffer.writeln(kMaintenanceSection);
-  buffer.writeln('Date,Time,Category,Cost,Odometer (km),Note');
+  buffer.writeln('Date,Time,Category,Cost,Odometer (km),Note,Reminder (days),Reminder (km),Created');
   final maintSorted = List<MaintenanceEntry>.from(maintenance)
     ..sort((a, b) => a.date.compareTo(b.date));
   for (final e in maintSorted) {
@@ -130,16 +146,24 @@ String buildCsv({
       e.cost,
       e.odometerReading ?? '',
       _escape(e.note),
+      e.reminderDays ?? '',
+      e.reminderKm ?? '',
+      _createdFormat.format(e.createdAt),
     ].join(','));
   }
 
-  if (summary.isNotEmpty) {
+  void writePairs(String section, Map<String, String> pairs) {
+    if (pairs.isEmpty) return;
     buffer.writeln();
-    buffer.writeln(kSummarySection);
-    summary.forEach((key, value) {
+    buffer.writeln(section);
+    pairs.forEach((key, value) {
       buffer.writeln('${_escape(key)},${_escape(value)}');
     });
   }
+
+  writePairs(kSettingsSection, settings);
+  writePairs(kSummarySection, summary);
+  writePairs(kAppSection, app);
 
   return buffer.toString();
 }
@@ -151,6 +175,7 @@ CsvImportData parseCsv(String content) {
   final fuel = <FuelEntry>[];
   final maintenance = <MaintenanceEntry>[];
   final errors = <String>[];
+  final settings = <String, String>{};
 
   final lines = content.split(RegExp(r'\r?\n'));
   String? section;
@@ -159,14 +184,20 @@ CsvImportData parseCsv(String content) {
 
   for (var i = 0; i < lines.length; i++) {
     final line = lines[i].trim();
-    if (line.isEmpty) continue;
+    // Spreadsheets pad short rows, blank ones included, with commas
+    if (line.replaceAll(',', '').isEmpty) continue;
 
     if (line.startsWith('===')) {
-      section = line;
+      section = splitCsvLine(line).first.trim();
       expectingHeader = true;
       continue;
     }
-    if (section == null || section == kSummarySection) continue;
+    if (section == kSettingsSection) {
+      final fields = splitCsvLine(line);
+      settings[fields[0].trim()] = _at(fields, 1) ?? '';
+      continue;
+    }
+    if (section == null || section == kSummarySection || section == kAppSection) continue;
 
     // The column-header row tells us whether this file carries a Time column
     if (expectingHeader) {
@@ -189,6 +220,8 @@ CsvImportData parseCsv(String content) {
           date: date,
           reading: _requireDouble(_at(v, 0), 'reading'),
           note: _nullIfBlank(_at(v, 1)),
+          // Absent from older files, as are the ones below
+          createdAt: _optionalDateTime(_at(v, 2)),
         ));
       } else if (section == kFuelSection) {
         fuel.add(FuelEntry(
@@ -198,6 +231,7 @@ CsvImportData parseCsv(String content) {
           pricePerLiter: _requireDouble(_at(v, 2), 'rate'),
           totalCost: _requireDouble(_at(v, 3), 'amount'),
           note: _nullIfBlank(_at(v, 4)),
+          createdAt: _optionalDateTime(_at(v, 5)),
         ));
       } else if (section == kMaintenanceSection) {
         final category = (_at(v, 0) ?? '').trim();
@@ -207,6 +241,10 @@ CsvImportData parseCsv(String content) {
           cost: _requireDouble(_at(v, 1), 'cost'),
           odometerReading: _optionalDouble(_at(v, 2)),
           note: _nullIfBlank(_at(v, 3)),
+          // Absent from files exported before reminders were backed up
+          reminderDays: _optionalDouble(_at(v, 4))?.round(),
+          reminderKm: _optionalDouble(_at(v, 5)),
+          createdAt: _optionalDateTime(_at(v, 6)),
         ));
       }
     } catch (e) {
@@ -219,6 +257,7 @@ CsvImportData parseCsv(String content) {
     fuel: fuel,
     maintenance: maintenance,
     errors: errors,
+    settings: settings,
   );
 }
 
@@ -230,21 +269,49 @@ DateTime _parseDateTime(List<String> fields, bool hasTimeColumn) {
     throw const FormatException('missing date');
   }
   final date = fields[0].trim();
-  final time = hasTimeColumn && fields.length > 1 && fields[1].trim().isNotEmpty
-      ? fields[1].trim()
-      : '00:00:00';
+  final time = hasTimeColumn && fields.length > 1 ? fields[1].trim() : '';
+
+  final dayFirst = _dayFirstDate.firstMatch(date);
+  final iso = _isoDate.firstMatch(date);
+  final int year, month, day;
+  if (dayFirst != null) {
+    final y = int.parse(dayFirst[3]!);
+    (year, month, day) = (y < 100 ? 2000 + y : y, int.parse(dayFirst[2]!), int.parse(dayFirst[1]!));
+  } else if (iso != null) {
+    (year, month, day) = (int.parse(iso[1]!), int.parse(iso[2]!), int.parse(iso[3]!));
+  } else {
+    // Tolerate a full ISO-8601 timestamp written by another tool
+    final timestamp = DateTime.tryParse(date);
+    if (timestamp != null) return timestamp;
+    throw FormatException('unreadable date "$date"');
+  }
+
+  var hour = 0, minute = 0, second = 0;
+  if (time.isNotEmpty) {
+    final m = _time.firstMatch(time);
+    if (m == null) throw FormatException('unreadable time "$time"');
+    hour = int.parse(m[1]!);
+    minute = int.parse(m[2]!);
+    second = int.parse(m[3] ?? '0');
+    if (m[4] != null) hour = hour % 12 + (m[4]!.toLowerCase() == 'p' ? 12 : 0);
+  }
+
+  // DateTime rolls 31 February over into March, so check nothing moved
+  final result = DateTime(year, month, day, hour, minute, second);
+  if (result.month != month || result.day != day || hour > 23 || minute > 59 || second > 59) {
+    throw FormatException('impossible date "$date $time"');
+  }
+  return result;
+}
+
+/// Reads "date time", or null if it is missing or unreadable.
+DateTime? _optionalDateTime(String? raw) {
+  final parts = (raw ?? '').trim().split(' ');
+  if (parts.first.isEmpty) return null;
   try {
-    return _dateTimeFormat.parse('$date $time');
+    return _parseDateTime([parts.first, parts.skip(1).join(' ')], true);
   } on FormatException {
-    // A file exported before seconds were recorded carries HH:mm only
-    try {
-      return _legacyDateTimeFormat.parse('$date $time');
-    } on FormatException {
-      // Tolerate an ISO-8601 date written by another tool
-      final iso = DateTime.tryParse(date);
-      if (iso != null) return iso;
-      throw FormatException('unreadable date "$date"');
-    }
+    return null;
   }
 }
 

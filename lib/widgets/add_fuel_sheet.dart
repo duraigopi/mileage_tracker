@@ -3,9 +3,12 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
 import '../providers/bike_provider.dart';
+import '../providers/entry_settings.dart';
 import '../models/fuel_entry.dart';
 import '../utils/app_colors.dart';
 import '../utils/entry_date.dart';
+import '../utils/odometer_input.dart';
+import 'entry_sheet_writer.dart';
 import 'advance_entry_notice.dart';
 
 class AddFuelSheet extends StatefulWidget {
@@ -17,7 +20,7 @@ class AddFuelSheet extends StatefulWidget {
   State<AddFuelSheet> createState() => _AddFuelSheetState();
 }
 
-class _AddFuelSheetState extends State<AddFuelSheet> {
+class _AddFuelSheetState extends State<AddFuelSheet> with EntrySheetWriter {
   final _odometerController = TextEditingController();
   final _amountController = TextEditingController();
   final _rateController = TextEditingController();
@@ -27,6 +30,10 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
   String? _errorText;
   TextEditingController? _autocompleteController;
   bool _timeEdited = false;
+
+  /// Odometer value last filled in automatically; still being in the field
+  /// means the user has not typed their own.
+  String _autoOdometer = '';
 
   bool get _isEditing => widget.entry != null;
 
@@ -44,11 +51,9 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
       _selectedTime = TimeOfDay.fromDateTime(widget.entry!.date);
     } else {
       _rateController.text = provider.lastPetrolRate.toString();
-      if (provider.currentOdometer > 0) {
-        _odometerController.text = provider.currentOdometer.toStringAsFixed(1);
-      }
       _selectedDate = DateTime.now();
       _selectedTime = TimeOfDay.now();
+      _fillOdometer();
     }
   }
 
@@ -76,7 +81,7 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
   @override
   Widget build(BuildContext context) {
     final provider = context.read<BikeProvider>();
-    final lastReading = provider.currentOdometer;
+    final lastReading = provider.odometerAsOf(_entryDateTime);
 
     return Container(
       padding: const EdgeInsets.only(left: 24, right: 24, top: 16, bottom: 24),
@@ -98,7 +103,7 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
                     color: const Color(0xFFFF6D00).withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: const Icon(Icons.local_gas_station, color: Color(0xFFFF6D00)),
+                  child: Icon(Icons.local_gas_station, color: AppColors.of(context).ink(const Color(0xFFFF6D00))),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -109,9 +114,9 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
                 ),
                 IconButton(
                   onPressed: () => Navigator.pop(context),
-                  icon: Icon(Icons.close, color: AppColors.of(context).textTertiary),
+                  icon: Icon(Icons.close, color: AppColors.of(context).closeButtonIcon),
                   style: IconButton.styleFrom(
-                    backgroundColor: AppColors.of(context).divider,
+                    backgroundColor: AppColors.of(context).closeButtonBg,
                     padding: const EdgeInsets.all(6),
                     minimumSize: const Size(32, 32),
                   ),
@@ -155,6 +160,9 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
               suffix: 'km',
               icon: Icons.speed,
               color: const Color(0xFF2196F3),
+              helperText: _odometerHelper,
+              limit: odometerLimit,
+              onChanged: (_) => setState(() {}),
             ),
             const SizedBox(height: 14),
 
@@ -168,6 +176,7 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
                     suffix: '₹',
                     icon: Icons.currency_rupee,
                     color: const Color(0xFFD32F2F),
+                    limit: NumberLimit(6),
                     onChanged: (_) => setState(() {}),
                   ),
                 ),
@@ -179,6 +188,7 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
                     suffix: '₹/L',
                     icon: Icons.local_gas_station,
                     color: const Color(0xFFFF6D00),
+                    limit: NumberLimit(4),
                     onChanged: (_) => setState(() {}),
                   ),
                 ),
@@ -203,7 +213,7 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
                       color: const Color(0xFF388E3C).withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: const Icon(Icons.water_drop, color: Color(0xFF388E3C), size: 18),
+                    child: Icon(Icons.water_drop, color: AppColors.of(context).ink(const Color(0xFF388E3C)), size: 18),
                   ),
                   const SizedBox(width: 12),
                   Column(
@@ -215,19 +225,23 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
                       ),
                       Text(
                         '${_liters.toStringAsFixed(2)} L',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 22,
                           fontWeight: FontWeight.bold,
-                          color: Color(0xFF388E3C),
+                          color: AppColors.of(context).ink(const Color(0xFF388E3C)),
                         ),
                       ),
                     ],
                   ),
-                  const Spacer(),
+                  const SizedBox(width: 12),
+                  // Wraps when the quantity leaves it too little room
                   if (_amount > 0 && _rate > 0)
-                    Text(
-                      '₹${_amount.toStringAsFixed(0)} ÷ ₹${_rate.toStringAsFixed(1)}',
-                      style: TextStyle(fontSize: 12, color: AppColors.of(context).textTertiary),
+                    Expanded(
+                      child: Text(
+                        '₹${_amount.toStringAsFixed(0)} ÷ ₹${_rate.toStringAsFixed(1)}',
+                        textAlign: TextAlign.end,
+                        style: TextStyle(fontSize: 12, color: AppColors.of(context).textTertiary),
+                      ),
                     ),
                 ],
               ),
@@ -250,12 +264,12 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
                 ),
                 child: Row(
                   children: [
-                    Icon(Icons.error_outline, size: 18, color: Colors.red.shade400),
+                    Icon(Icons.error_outline, size: 18, color: AppColors.of(context).ink(Colors.red)),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         _errorText!,
-                        style: TextStyle(fontSize: 13, color: Colors.red.shade700),
+                        style: TextStyle(fontSize: 13, color: AppColors.of(context).ink(Colors.red)),
                       ),
                     ),
                   ],
@@ -275,8 +289,8 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
                       icon: const Icon(Icons.delete_outline, size: 20),
                       label: const Text('Delete'),
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.red,
-                        side: const BorderSide(color: Colors.red),
+                        foregroundColor: AppColors.of(context).ink(Colors.red),
+                        side: BorderSide(color: AppColors.of(context).ink(Colors.red)),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                       ),
                     ),
@@ -289,7 +303,7 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
                     child: ElevatedButton(
                       onPressed: _save,
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFE65100),
+                        backgroundColor: const Color(0xFFC84600),
                         foregroundColor: Colors.white,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                         elevation: 0,
@@ -315,15 +329,19 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
     required String suffix,
     required IconData icon,
     required Color color,
+    required TextInputFormatter limit,
     ValueChanged<String>? onChanged,
+    String? helperText,
   }) {
+    color = AppColors.of(context).ink(color);
     return TextField(
       controller: controller,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-      inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[\d.]'))],
+      inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[\d.]')), limit],
       onChanged: onChanged,
       decoration: InputDecoration(
         labelText: label,
+        helperText: helperText,
         labelStyle: TextStyle(fontSize: 13, color: AppColors.of(context).textTertiary),
         suffixText: suffix,
         suffixStyle: TextStyle(fontSize: 14, color: AppColors.of(context).textTertiary, fontWeight: FontWeight.w500),
@@ -455,9 +473,48 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
     );
   }
 
+  DateTime get _entryDateTime => composeEntryDateTime(
+        date: _selectedDate,
+        time: _selectedTime,
+        second: _entrySecond,
+      );
+
+  /// The full reading meant by the odometer field, which takes the last digits
+  /// too. Null when blank; a value left alone while editing is kept as it is.
+  double? get _odometer {
+    final original = widget.entry?.odometerReading;
+    if (original != null && _odometerController.text == original.toString()) return original;
+    final known = context.read<BikeProvider>().odometerAsOf(_entryDateTime);
+    return nearestOdometerReading(_odometerController.text, near: known > 0 ? known : original ?? 0);
+  }
+
+  /// Shows what the digits typed will be saved as, when that is not obvious.
+  String? get _odometerHelper {
+    final reading = _odometer;
+    if (reading == null || reading == double.tryParse(_odometerController.text)) return null;
+    return 'Full reading: ${NumberFormat('#,##0.0').format(reading)} km';
+  }
+
+  /// Prefills the reading as of the entry's own date, so an advance entry
+  /// isn't used for an earlier day. Leaves anything the user typed.
+  void _fillOdometer() {
+    if (_isEditing || _odometerController.text != _autoOdometer) return;
+    final reading = context.read<BikeProvider>().odometerAsOf(_entryDateTime);
+    _autoOdometer = reading > 0 ? reading.toStringAsFixed(1) : '';
+    _odometerController.text = _autoOdometer;
+  }
+
   Future<void> _pickDate() async {
-    final date = await showEntryDatePicker(context, _selectedDate);
-    if (date != null) setState(() => _selectedDate = date);
+    final settings = context.read<EntrySettings>();
+    final date = await showEntryDatePicker(
+      context,
+      _selectedDate,
+      daysOff: settings.daysOff,
+      nextMonthFrom: settings.nextMonthFrom,
+    );
+    if (date == null) return;
+    setState(() => _selectedDate = date);
+    _fillOdometer();
   }
 
   Future<void> _pickTime() async {
@@ -467,6 +524,7 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
         _selectedTime = time;
         _timeEdited = true;
       });
+      _fillOdometer();
     }
   }
 
@@ -481,20 +539,23 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           TextButton(
             onPressed: () => Navigator.pop(ctx, true),
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
+            style: TextButton.styleFrom(foregroundColor: AppColors.of(context).ink(Colors.red)),
             child: const Text('Delete'),
           ),
         ],
       ),
     );
-    if (confirmed == true) {
-      context.read<BikeProvider>().deleteFuelEntry(widget.entry!.id!);
-      if (context.mounted) Navigator.pop(context);
-    }
+    if (confirmed != true || !context.mounted) return;
+    final provider = context.read<BikeProvider>();
+    await writeAndClose(
+      () => provider.deleteFuelEntry(widget.entry!.id!),
+      failureMessage: "Couldn't delete this entry. Please try again.",
+      onError: (message) => setState(() => _errorText = message),
+    );
   }
 
-  void _save() {
-    final odometer = double.tryParse(_odometerController.text);
+  Future<void> _save() async {
+    final odometer = _odometer;
     final amount = double.tryParse(_amountController.text);
     final rate = double.tryParse(_rateController.text);
 
@@ -507,16 +568,17 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
       return;
     }
 
+    if (odometer != null && odometer > kMaxOdometer) {
+      _showError(kOdometerTooHigh);
+      return;
+    }
+
     final provider = context.read<BikeProvider>();
 
     setState(() => _errorText = null);
 
     final liters = amount / rate;
-    final dateTime = composeEntryDateTime(
-      date: _selectedDate,
-      time: _selectedTime,
-      second: _entrySecond,
-    );
+    final dateTime = _entryDateTime;
     // Fall back to the reading as of the entry's own date, not the latest one,
     // which may belong to an advance entry for a later day.
     final finalOdometer =
@@ -533,19 +595,16 @@ class _AddFuelSheetState extends State<AddFuelSheet> {
       createdAt: _isEditing ? widget.entry!.createdAt : null,
     );
 
-    if (_isEditing) {
-      provider.updateFuelEntry(fuelEntry);
-    } else {
-      provider.addFuelEntry(fuelEntry);
-    }
+    Future<void> write() =>
+        _isEditing ? provider.updateFuelEntry(fuelEntry) : provider.addFuelEntry(fuelEntry);
 
-    Navigator.pop(context);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(_isEditing ? 'Fuel entry updated' : 'Fuel entry saved: ${liters.toStringAsFixed(2)} L for ₹${amount.toStringAsFixed(0)}'),
-        backgroundColor: const Color(0xFF388E3C),
-        duration: const Duration(seconds: 2),
-      ),
+    await writeAndClose(
+      write,
+      failureMessage: "Couldn't save. Check that the phone has free space, then try again.",
+      onError: (message) => setState(() => _errorText = message),
+      successMessage: _isEditing
+          ? 'Fuel entry updated'
+          : 'Fuel entry saved: ${liters.toStringAsFixed(2)} L for ₹${amount.toStringAsFixed(0)}',
     );
   }
 

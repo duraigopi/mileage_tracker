@@ -19,13 +19,13 @@ flutter devices
 ### 2. Enable wireless mode
 
 ```powershell
-& "C:\Users\corpt\AppData\Local\Android\Sdk\platform-tools\adb.exe" tcpip 5555
+adb tcpip 5555
 ```
 
 ### 3. Get phone IP address
 
 ```powershell
-& "C:\Users\corpt\AppData\Local\Android\Sdk\platform-tools\adb.exe" shell ip route | Select-String -Pattern "src"
+adb shell ip route | Select-String -Pattern "src"
 ```
 
 Look for the IP after `src` (e.g., `10.11.240.24`)
@@ -33,7 +33,7 @@ Look for the IP after `src` (e.g., `10.11.240.24`)
 ### 4. Connect wirelessly
 
 ```powershell
-& "C:\Users\corpt\AppData\Local\Android\Sdk\platform-tools\adb.exe" connect 192.168.1.2:5555
+adb connect 192.168.1.2:5555
 ```
 
 ### 5. Unplug USB cable
@@ -50,8 +50,8 @@ The wireless connection drops when the phone sleeps or IP changes. To reconnect:
 
 ```powershell
 # Plug USB, re-enable wireless, connect, unplug
-& "C:\Users\corpt\AppData\Local\Android\Sdk\platform-tools\adb.exe" tcpip 5555
-& "C:\Users\corpt\AppData\Local\Android\Sdk\platform-tools\adb.exe" connect <phone-ip>:5555
+adb tcpip 5555
+adb connect <phone-ip>:5555
 ```
 
 ## Build Release APK (no device needed)
@@ -65,5 +65,5 @@ Output: `build\app\outputs\flutter-apk\app-release.apk`
 ## Install APK on phone
 
 ```powershell
-& "C:\Users\corpt\AppData\Local\Android\Sdk\platform-tools\adb.exe" install -r build\app\outputs\flutter-apk\app-release.apk
+adb install -r build\app\outputs\flutter-apk\app-release.apk
 ```

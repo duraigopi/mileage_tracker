@@ -100,12 +100,48 @@ void main() {
       expect(note, isNull);
     });
 
-    test('offers the morning note on the ride back after 8 PM', () {
-      final note = suggestedOdometerNote(
-        entries: entries,
-        now: monday.add(const Duration(hours: 21)),
-      );
-      expect(note, 'Office');
+    String? at(DateTime time, List<NoteRule> rules, {bool startAdded = false}) =>
+        suggestedOdometerNote(entries: entries, now: time, rules: rules, startAdded: startAdded);
+    DateTime clock(int hour, [int minute = 0]) => monday.add(Duration(hours: hour, minutes: minute));
+
+    test('a rule applies from its start up to its end', () {
+      const rules = [NoteRule(note: 'A', from: 10 * 60, until: 17 * 60)];
+      expect(at(clock(9, 59), rules), isNull);
+      expect(at(clock(10), rules), 'A');
+      expect(at(clock(17), rules), isNull);
+    });
+
+    test('a rule can run past midnight', () {
+      const rules = [NoteRule(note: 'Night', from: 22 * 60, until: 2 * 60)];
+      expect(at(clock(23), rules), 'Night');
+      expect(at(clock(25), rules), 'Night');
+      expect(at(clock(12), rules), isNull);
+    });
+
+    test('a rule can be limited to an entry number and to weekdays', () {
+      expect(at(clock(9), const [NoteRule(note: 'A', entryNumber: 2)]), 'A');
+      expect(at(clock(9), const [NoteRule(note: 'A', entryNumber: 3)]), isNull);
+      expect(at(clock(9), const [NoteRule(note: 'A', days: {2})]), isNull);
+    });
+
+    test('the first matching rule wins, also over the previous day', () {
+      const rules = [NoteRule(note: 'A', entryNumber: 1), NoteRule(note: 'B'), NoteRule(note: 'C')];
+      expect(at(clock(9), rules), 'B');
+      expect(at(clock(32), rules), 'A');
+    });
+
+    test('an entry added together with the day start counts as the second', () {
+      const rules = [NoteRule(note: 'A', entryNumber: 2)];
+      expect(at(clock(32), rules), 'Office');
+      expect(at(clock(32), rules, startAdded: true), 'A');
+    });
+
+    test('rules survive saving, and damaged text gives none', () {
+      const rule = NoteRule(note: 'A, "b"', entryNumber: 2, days: {1, 5}, from: 60, until: 120);
+      final read = NoteRule.decode(NoteRule.encode([rule])).single;
+      expect(read.toJson(), rule.toJson());
+      expect(NoteRule.decode('oops'), isEmpty);
+      expect(NoteRule.decode(''), isEmpty);
     });
 
     test('an advance entry for tomorrow is not treated as today', () {
