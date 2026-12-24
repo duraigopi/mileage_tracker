@@ -5,6 +5,9 @@ class FuelEntry {
   final double liters;
   final double pricePerLiter;
   final double totalCost;
+
+  /// Whether the tank was filled to the top, which mileage is measured between.
+  final bool fullTank;
   final String? note;
   final DateTime createdAt;
 
@@ -15,6 +18,7 @@ class FuelEntry {
     required this.liters,
     required this.pricePerLiter,
     required this.totalCost,
+    this.fullTank = false,
     this.note,
     DateTime? createdAt,
   }) : createdAt = createdAt ?? DateTime.now();
@@ -27,6 +31,7 @@ class FuelEntry {
       'liters': liters,
       'price_per_liter': pricePerLiter,
       'total_cost': totalCost,
+      'full_tank': fullTank ? 1 : 0,
       'note': note,
       'created_at': createdAt.toIso8601String(),
     };
@@ -40,6 +45,7 @@ class FuelEntry {
       liters: (map['liters'] as num).toDouble(),
       pricePerLiter: (map['price_per_liter'] as num).toDouble(),
       totalCost: (map['total_cost'] as num).toDouble(),
+      fullTank: map['full_tank'] == 1,
       note: map['note'] as String?,
       createdAt: DateTime.parse(map['created_at'] as String),
     );

@@ -6,15 +6,15 @@ A Flutter app to track daily bike odometer readings, fuel entries, and maintenan
 
 ### Core Tracking
 - **Odometer Readings** - Add daily readings with auto-prefix calculation (enter last 4 digits, prefix auto-detected from current odometer)
-- **Fuel Entries** - Enter amount paid + petrol rate, liters auto-calculated. Rate remembers last used value
+- **Fuel Entries** - Enter amount paid + petrol rate, liters auto-calculated. Rate remembers last used value. Mark full tanks for accurate mileage
 - **Maintenance Logging** - Track service costs with categories (General Service, Oil Change, Air Checkup, Washing, Other)
-- **Edit & Delete** - Tap any entry to edit, swipe left to delete with confirmation
+- **Edit & Delete** - Tap any entry to edit, swipe left to delete with confirmation, and undo a delete
 
 ### Home Dashboard
 - Current odometer with today's distance
 - Distance stats: Today, Week, Month, Total
 - Fuel efficiency: This Month + Overall (km/l)
-- Fuel cost summary with cost per km
+- Fuel cost summary with fuel cost per km
 - Maintenance cost breakdown by category
 - Service due reminders, using the days and/or km set on each maintenance entry
 - Monthly spending chart (last 6 months)
@@ -23,14 +23,15 @@ A Flutter app to track daily bike odometer readings, fuel entries, and maintenan
 ### Analytics
 - **Period Selector** - Week/Month toggle with navigation arrows
 - **Distance Tab** - Daily bar chart, ride summary, comparison with previous period (% change)
-- **Fuel Tab** - Mileage display (total km / total liters), fuel summary, fill-up history
+- **Fuel Tab** - Mileage display (measured from fill-up to fill-up), fuel summary, fill-up history
 - **Expenses Tab** - Pie chart (Fuel vs Maintenance), expense summary, all-time totals
-- **Insights** - Best day, ride streak, longest streak, most active weekday, avg fuel price
+- **Insights** - Best day, ride streak, longest streak, avg fuel price
 
 ### History
 - Filter tabs: All / Odometer / Fuel / Service (with count badges)
 - Entries grouped by date with daily distance totals
 - Swipe to delete, tap to edit
+- Search notes and service categories in every month
 - Each entry shows time, reading, notes
 
 ### Other Features
@@ -49,8 +50,11 @@ A Flutter app to track daily bike odometer readings, fuel entries, and maintenan
 ## Mileage Calculation
 
 ```
-Month Mileage = Total distance in month / Total liters in month
-Overall Mileage = Total distance (all time) / Total liters (all time)
+Two or more full tanks marked:
+  km between the first and last full tank / liters filled after the first one
+Otherwise (estimate):
+  km between the first and last fill-up / liters filled before the last one
+A month or week counts from the last fill-up before it.
 ```
 
 ## Tech Stack
@@ -93,9 +97,11 @@ lib/
     animated_number.dart           # Count-up number
     scroll_animated.dart           # Animate in on scroll
     tile_card.dart                 # Card for list tiles
+    undo_delete.dart               # Offer to undo a delete
   utils/
     app_colors.dart                # Theme-aware color system
     entry_date.dart                # Entry date limits, advance entries
+    mileage.dart                   # Mileage from fill-up to fill-up
     note_suggestion.dart           # Note pre-fill rules
     ride_distance.dart             # Distance per entry and per period
     ride_streak.dart               # Current ride streak
@@ -137,3 +143,4 @@ then import the backup.
 |---------|-------------|
 | v1.0.0  | Initial release with CSV data import |
 | v1.1.0  | Removed import logic, production ready |
+| v2.1.0  | Automatic entries and notes, settings in backups, full-tank mileage, undo for deletes, notifications when the app opens |

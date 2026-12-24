@@ -56,13 +56,6 @@ class AppColors {
   // Progress bar background
   Color get progressBg => _isDark ? Colors.grey.shade800 : Colors.grey.shade100;
 
-  // Autocomplete dropdown
-  Color get dropdownBg => _isDark ? const Color(0xFF2C2C2C) : Colors.white;
-
-  // Category chip unselected
-  Color get chipBg => _isDark ? const Color(0xFF2C2C2C) : Colors.grey.shade50;
-  Color get chipBorder => _isDark ? Colors.grey.shade600 : Colors.grey.shade200;
-
   // Service reminder
   Color get reminderBg => _isDark ? const Color(0xFF3E2723) : const Color(0xFFFFF3E0);
   Color get reminderBorder => _isDark ? const Color(0xFFE65100) : const Color(0xFFFFCC02);
@@ -80,7 +73,4 @@ class AppColors {
   // Full reading card
   Color get successBg => _isDark ? const Color(0xFF18301A) : const Color(0xFFE8F5E9);
   Color get successBorder => _isDark ? const Color(0xFF388E3C) : const Color(0xFFA5D6A7);
-
-  // Fuel total cost card
-  Color get fuelCostBg => _isDark ? const Color(0xFF3E2C1B) : const Color(0xFFFFF3E0);
 }

@@ -9,6 +9,7 @@ import '../utils/app_colors.dart';
 import '../widgets/tile_card.dart';
 import 'settings_screen.dart';
 import '../utils/entry_date.dart';
+import '../utils/mileage.dart';
 import '../widgets/scroll_animated.dart';
 import '../widgets/animated_number.dart';
 import '../widgets/going_away.dart';
@@ -76,7 +77,7 @@ class _HomeScreenState extends State<HomeScreen> {
               children: [
                 Icon(Icons.two_wheeler, size: 72, color: AppColors.of(context).textHint),
                 const SizedBox(height: 16),
-                Text('Welcome to Bike Tracker',
+                Text('Welcome to RideLog',
                     style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: AppColors.of(context).textSecondary)),
                 const SizedBox(height: 8),
                 Text('Tap + to add your first odometer reading',
@@ -505,9 +506,9 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           Row(
             children: [
-              _buildAnimFuelStat('This Month', provider.currentMonthMileage ?? 0, ' km/l', Icons.local_gas_station, const Color(0xFFFF6D00)),
+              _buildAnimFuelStat('This Month', provider.currentMonthMileage?.kmPerLiter, ' km/l', Icons.local_gas_station, const Color(0xFFFF6D00)),
               const SizedBox(width: 20),
-              _buildAnimFuelStat('Overall', provider.averageMileage ?? 0, ' km/l', Icons.analytics, const Color(0xFF2196F3)),
+              _buildAnimFuelStat('Overall', provider.overallMileage?.kmPerLiter, ' km/l', Icons.analytics, const Color(0xFF2196F3)),
             ],
           ),
           const Divider(height: 32),
@@ -544,7 +545,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Mileage is accurate only if all fuel fill-ups are logged',
+                    kMileageNote,
                     style: TextStyle(fontSize: 11, color: AppColors.of(context).textHint, fontStyle: FontStyle.italic),
                   ),
                 ),
@@ -556,7 +557,8 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildAnimFuelStat(String label, double value, String suffix, IconData icon, Color color, {String prefix = '', int decimals = 1}) {
+  /// A [value] of null means there is not enough data for one.
+  Widget _buildAnimFuelStat(String label, double? value, String suffix, IconData icon, Color color, {String prefix = '', int decimals = 1}) {
     color = AppColors.of(context).ink(color);
     return Expanded(
       child: Row(
@@ -574,13 +576,16 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                AnimatedNumber(
-                  value: value,
-                  prefix: prefix,
-                  suffix: suffix,
-                  decimals: decimals,
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppColors.of(context).textPrimary),
-                ),
+                if (value == null)
+                  Text('--', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppColors.of(context).textPrimary))
+                else
+                  AnimatedNumber(
+                    value: value,
+                    prefix: prefix,
+                    suffix: suffix,
+                    decimals: decimals,
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppColors.of(context).textPrimary),
+                  ),
                 Text(label, style: TextStyle(fontSize: 11, color: AppColors.of(context).textTertiary)),
               ],
             ),
@@ -608,13 +613,13 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(height: 16),
           _buildAnimatedCostRow('Total Fuel Spent', provider.totalFuelSpent, '₹', 0, const Color(0xFFD32F2F), Icons.account_balance_wallet),
           const SizedBox(height: 16),
-          _buildAnimatedCostRow('Cost per Km', provider.costPerKm ?? 0, '₹', 2, const Color(0xFFE65100), Icons.trending_up),
+          _buildAnimatedCostRow('Fuel cost per km', provider.costPerKm, '₹', 2, const Color(0xFFE65100), Icons.trending_up),
         ],
       ),
     );
   }
 
-  Widget _buildAnimatedCostRow(String label, double value, String prefix, int decimals, Color color, IconData icon) {
+  Widget _buildAnimatedCostRow(String label, double? value, String prefix, int decimals, Color color, IconData icon) {
     color = AppColors.of(context).ink(color);
     return Row(
       children: [
@@ -627,19 +632,25 @@ class _HomeScreenState extends State<HomeScreen> {
           child: Icon(icon, color: color, size: 20),
         ),
         const SizedBox(width: 14),
-        Text(label, style: TextStyle(fontSize: 14, color: AppColors.of(context).textSecondary, fontWeight: FontWeight.w500)),
+        Flexible(
+          flex: 3,
+          child: Text(label, style: TextStyle(fontSize: 14, color: AppColors.of(context).textSecondary, fontWeight: FontWeight.w500)),
+        ),
         const SizedBox(width: 12),
         Expanded(
+          flex: 2,
           child: FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerRight,
-            child: AnimatedNumber(
-              value: value,
-              prefix: prefix,
-              decimals: decimals,
-              useCommas: true,
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color),
-            ),
+            child: value == null
+                ? Text('--', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color))
+                : AnimatedNumber(
+                    value: value,
+                    prefix: prefix,
+                    decimals: decimals,
+                    useCommas: true,
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: color),
+                  ),
           ),
         ),
       ],
@@ -731,8 +742,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 4),
                 Text(
                   [
-                    '$days days ago',
-                    if (km != null) '${km.toStringAsFixed(0)} km since last service',
+                    'Last done ${daysAgoText(days)}',
+                    if (km != null) '${km.toStringAsFixed(0)} km since then',
                   ].join(' • '),
                   style: TextStyle(fontSize: 12, color: AppColors.of(context).textSecondary),
                 ),
@@ -879,6 +890,16 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  /// Date and time of an entry, on two lines when the text is large.
+  Widget _entryTime(DateTime date) {
+    final large = MediaQuery.textScalerOf(context).scale(10) > 13;
+    return Text(
+      DateFormat(large ? 'MMM dd\nhh:mm a' : 'MMM dd, hh:mm a').format(date),
+      textAlign: TextAlign.end,
+      style: TextStyle(fontSize: 11, color: AppColors.of(context).textHint),
+    );
+  }
+
   Widget _buildOdometerTile(OdometerEntry entry) {
     return ListTile(
       onTap: () => _editOdometerEntry(entry),
@@ -892,7 +913,7 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Icon(Icons.speed, color: AppColors.of(context).ink(const Color(0xFF2196F3)), size: 22),
       ),
       title: Text(
-        '${NumberFormat('#,##0.0').format(entry.reading)} km',
+        '${NumberFormat('#,##0.0#').format(entry.reading)} km',
         style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
       ),
       subtitle: Text(
@@ -902,10 +923,7 @@ class _HomeScreenState extends State<HomeScreen> {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            DateFormat('MMM dd, hh:mm a').format(entry.date),
-            style: TextStyle(fontSize: 11, color: AppColors.of(context).textHint),
-          ),
+          _entryTime(entry.date),
           const SizedBox(width: 4),
           Icon(Icons.edit_outlined, size: 14, color: AppColors.of(context).textHint),
         ],
@@ -950,16 +968,19 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           Flexible(
             child: Text(
-              'at ${NumberFormat('#,##0.0').format(entry.odometerReading)} km',
+              'at ${NumberFormat('#,##0.0#').format(entry.odometerReading)} km',
               style: TextStyle(fontSize: 12, color: AppColors.of(context).textTertiary),
               overflow: TextOverflow.ellipsis,
             ),
           ),
           if (priceArrow != null) ...[
             const SizedBox(width: 6),
-            Text(
-              '₹${entry.pricePerLiter.toStringAsFixed(1)}/L',
-              style: TextStyle(fontSize: 11, color: AppColors.of(context).textHint),
+            Flexible(
+              child: Text(
+                '₹${entry.pricePerLiter.toStringAsFixed(1)}/L',
+                style: TextStyle(fontSize: 11, color: AppColors.of(context).textHint),
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
             const SizedBox(width: 2),
             priceArrow,
@@ -969,10 +990,7 @@ class _HomeScreenState extends State<HomeScreen> {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            DateFormat('MMM dd, hh:mm a').format(entry.date),
-            style: TextStyle(fontSize: 11, color: AppColors.of(context).textHint),
-          ),
+          _entryTime(entry.date),
           const SizedBox(width: 4),
           Icon(Icons.edit_outlined, size: 14, color: AppColors.of(context).textHint),
         ],
@@ -1003,10 +1021,7 @@ class _HomeScreenState extends State<HomeScreen> {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            DateFormat('MMM dd, hh:mm a').format(entry.date),
-            style: TextStyle(fontSize: 11, color: AppColors.of(context).textHint),
-          ),
+          _entryTime(entry.date),
           const SizedBox(width: 4),
           Icon(Icons.edit_outlined, size: 14, color: AppColors.of(context).textHint),
         ],

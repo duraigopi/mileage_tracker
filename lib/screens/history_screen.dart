@@ -12,6 +12,7 @@ import '../widgets/add_maintenance_sheet.dart';
 import '../utils/app_colors.dart';
 import '../widgets/advance_entry_notice.dart';
 import '../widgets/tile_card.dart';
+import '../widgets/undo_delete.dart';
 import '../utils/entry_date.dart';
 import '../utils/ride_distance.dart';
 
@@ -27,6 +28,8 @@ class HistoryScreen extends StatefulWidget {
 }
 
 class _HistoryScreenState extends State<HistoryScreen> {
+  static const _monthKey = 'history_month';
+
   int _filter = 0; // 0=All, 1=Odometer, 2=Fuel, 3=Maintenance
   late DateTime _currentMonth;
   final _scrollController = ScrollController();
@@ -36,8 +39,19 @@ class _HistoryScreenState extends State<HistoryScreen> {
   @override
   void initState() {
     super.initState();
-    final now = DateTime.now();
-    _currentMonth = DateTime(now.year, now.month, 1);
+    final shown = PageStorage.maybeOf(context)?.readState(context, identifier: _monthKey);
+    _currentMonth = shown as DateTime? ?? _thisMonth;
+  }
+
+  DateTime get _thisMonth => DateTime(todayStart().year, todayStart().month);
+
+  /// Shows [month], also after visiting another tab. The month we are in is not
+  /// remembered, so that one follows the calendar.
+  void _showMonth(DateTime month) {
+    _AnimatedListItem.resetAnimation();
+    setState(() => _currentMonth = month);
+    PageStorage.maybeOf(context)
+        ?.writeState(context, month == _thisMonth ? null : month, identifier: _monthKey);
   }
 
   @override
@@ -58,18 +72,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   DateTime get _monthEnd => DateTime(_currentMonth.year, _currentMonth.month + 1, 0, 23, 59, 59);
 
-  void _previousMonth() {
-    _AnimatedListItem.resetAnimation();
-    setState(() {
-      _currentMonth = DateTime(_currentMonth.year, _currentMonth.month - 1, 1);
-    });
-  }
+  void _previousMonth() => _showMonth(DateTime(_currentMonth.year, _currentMonth.month - 1));
 
   void _nextMonth() {
     final next = DateTime(_currentMonth.year, _currentMonth.month + 1, 1);
     if (context.read<EntrySettings>().canViewPeriod(next, lastEntry: context.read<BikeProvider>().lastEntryDate)) {
-      _AnimatedListItem.resetAnimation();
-      setState(() => _currentMonth = next);
+      _showMonth(next);
     }
   }
 
@@ -88,10 +96,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       lastDate: _currentMonth.isAfter(lastDate) ? _currentMonth : lastDate,
       initialDatePickerMode: DatePickerMode.year,
     );
-    if (picked != null) {
-      _AnimatedListItem.resetAnimation();
-      setState(() => _currentMonth = DateTime(picked.year, picked.month, 1));
-    }
+    if (picked != null) _showMonth(DateTime(picked.year, picked.month));
   }
 
   @override
@@ -122,16 +127,17 @@ class _HistoryScreenState extends State<HistoryScreen> {
           );
         }
 
-        // A note search covers every month; otherwise show the selected one
+        // A search covers every month; otherwise show the selected one
         final searching = _searchQuery.isNotEmpty;
         final monthEntries = allEntries.where((e) {
           if (searching) {
-            final note = e is OdometerEntry
-                ? e.note
-                : e is FuelEntry
-                    ? e.note
-                    : (e as MaintenanceEntry).note;
-            return (note ?? '').toLowerCase().contains(_searchQuery.toLowerCase());
+            final texts = switch (e) {
+              OdometerEntry() => [e.note],
+              FuelEntry() => [e.note],
+              MaintenanceEntry() => [e.category, e.note],
+              _ => const <String?>[],
+            };
+            return texts.any((s) => (s ?? '').toLowerCase().contains(_searchQuery.toLowerCase()));
           }
           final date = e is OdometerEntry ? e.date : e is FuelEntry ? e.date : (e as MaintenanceEntry).date;
           return !date.isBefore(_currentMonth) && !date.isAfter(_monthEnd);
@@ -165,7 +171,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   autofocus: true,
                   onChanged: (value) => setState(() => _searchQuery = value),
                   decoration: InputDecoration(
-                    hintText: 'Search notes in all months',
+                    hintText: 'Search notes and services',
                     prefixIcon: const Icon(Icons.search, size: 20),
                     isDense: true,
                     contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -203,14 +209,19 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     onPressed: _previousMonth,
                     color: AppColors.of(context).textSecondary,
                   ),
-                  InkWell(
-                    onTap: _pickMonth,
-                    borderRadius: BorderRadius.circular(8),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                      child: Text(
-                        DateFormat('MMMM yyyy').format(_currentMonth),
-                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: AppColors.of(context).textPrimary),
+                  Flexible(
+                    child: InkWell(
+                      onTap: _pickMonth,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            DateFormat('MMMM yyyy').format(_currentMonth),
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: AppColors.of(context).textPrimary),
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -450,8 +461,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
         ),
         child: Icon(Icons.delete_outline, color: AppColors.of(context).ink(Colors.red)),
       ),
-      confirmDismiss: (_) => _confirmDelete(context, 'odometer reading'),
-      onDismissed: (_) => provider.deleteOdometerEntry(entry.id!),
+      confirmDismiss: (_) => _delete('odometer reading', () => provider.deleteOdometerEntry(entry.id!),
+          undo: () => provider.addOdometerEntry(entry)),
       child: ListTile(
         onTap: () => _editOdometerEntry(context, entry),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -470,7 +481,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(
-              '${NumberFormat('#,##0.0').format(entry.reading)} km',
+              '${NumberFormat('#,##0.0#').format(entry.reading)} km',
               style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
             ),
             if (rideDistance > 0)
@@ -521,8 +532,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
         ),
         child: Icon(Icons.delete_outline, color: AppColors.of(context).ink(Colors.red)),
       ),
-      confirmDismiss: (_) => _confirmDelete(context, 'fuel entry'),
-      onDismissed: (_) => provider.deleteFuelEntry(entry.id!),
+      confirmDismiss: (_) => _delete('fuel entry', () => provider.deleteFuelEntry(entry.id!),
+          undo: () => provider.addFuelEntry(entry)),
       child: ListTile(
         onTap: () => _editFuelEntry(context, entry),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -546,7 +557,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
             const SizedBox(width: 4),
             Flexible(
               child: Text(
-                '${NumberFormat('#,##0.0').format(entry.odometerReading)} km',
+                '${NumberFormat('#,##0.0#').format(entry.odometerReading)} km',
                 style: TextStyle(fontSize: 12, color: AppColors.of(context).textTertiary),
                 overflow: TextOverflow.ellipsis,
               ),
@@ -567,19 +578,23 @@ class _HistoryScreenState extends State<HistoryScreen> {
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(
-                  '₹${entry.pricePerLiter.toStringAsFixed(1)}/L',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.of(context).textSecondary),
-                ),
-                Text(
-                  DateFormat('hh:mm a').format(entry.date),
-                  style: TextStyle(fontSize: 11, color: AppColors.of(context).textHint),
-                ),
-              ],
+            // Shrinks to the height of the row when the text is large
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    '₹${entry.pricePerLiter.toStringAsFixed(1)}/L',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.of(context).textSecondary),
+                  ),
+                  Text(
+                    DateFormat('hh:mm a').format(entry.date),
+                    style: TextStyle(fontSize: 11, color: AppColors.of(context).textHint),
+                  ),
+                ],
+              ),
             ),
             const SizedBox(width: 4),
             Icon(Icons.edit_outlined, size: 16, color: AppColors.of(context).textHint),
@@ -654,8 +669,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
         ),
         child: Icon(Icons.delete_outline, color: AppColors.of(context).ink(Colors.red)),
       ),
-      confirmDismiss: (_) => _confirmDelete(context, 'maintenance entry'),
-      onDismissed: (_) => provider.deleteMaintenanceEntry(entry.id!),
+      confirmDismiss: (_) => _delete('maintenance entry', () => provider.deleteMaintenanceEntry(entry.id!),
+          undo: () => provider.addMaintenanceEntry(entry)),
       child: ListTile(
         onTap: () => _editMaintenanceEntry(context, entry),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -705,6 +720,26 @@ class _HistoryScreenState extends State<HistoryScreen> {
         child: AddMaintenanceSheet(entry: entry),
       ),
     );
+  }
+
+  /// Deletes an entry after asking, for [Dismissible.confirmDismiss]. Always
+  /// false: reloading takes the row away, and if the delete fails it must stay.
+  Future<bool> _delete(
+    String type,
+    Future<void> Function() delete, {
+    required Future<void> Function() undo,
+  }) async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (await _confirmDelete(context, type) != true) return false;
+    try {
+      await delete();
+    } catch (e) {
+      debugPrint('Could not delete the $type: $e');
+      messenger.showSnackBar(const SnackBar(content: Text(kDeleteFailed)));
+      return false;
+    }
+    offerUndo(messenger, '${type[0].toUpperCase()}${type.substring(1)} deleted', undo);
+    return false;
   }
 
   Future<bool?> _confirmDelete(BuildContext context, String type) {

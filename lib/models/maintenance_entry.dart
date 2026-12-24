@@ -69,28 +69,4 @@ class MaintenanceEntry {
       reminderKm: map['reminder_km'] != null ? (map['reminder_km'] as num).toDouble() : null,
     );
   }
-
-  MaintenanceEntry copyWith({
-    int? id,
-    DateTime? date,
-    String? category,
-    double? cost,
-    double? odometerReading,
-    String? note,
-    DateTime? createdAt,
-    int? reminderDays,
-    double? reminderKm,
-  }) {
-    return MaintenanceEntry(
-      id: id ?? this.id,
-      date: date ?? this.date,
-      category: category ?? this.category,
-      cost: cost ?? this.cost,
-      odometerReading: odometerReading ?? this.odometerReading,
-      note: note ?? this.note,
-      createdAt: createdAt ?? this.createdAt,
-      reminderDays: reminderDays ?? this.reminderDays,
-      reminderKm: reminderKm ?? this.reminderKm,
-    );
-  }
 }

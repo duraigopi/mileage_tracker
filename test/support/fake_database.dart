@@ -17,6 +17,9 @@ class FakeDatabase {
   bool failQueries = false;
   bool failWrites = false;
 
+  /// Version of the database found on the phone.
+  int userVersion = 5;
+
   void install() {
     TestWidgetsFlutterBinding.ensureInitialized();
     databaseFactory = databaseFactorySqflitePlugin;
@@ -62,7 +65,7 @@ class FakeDatabase {
     if (sql == null) return null;
     if (call.method == 'query') {
       if (sql.contains('user_version')) {
-        return {'columns': ['user_version'], 'rows': [[4]]};
+        return {'columns': ['user_version'], 'rows': [[userVersion]]};
       }
       if (failQueries) throw PlatformException(code: 'sqlite_error', message: 'disk I/O error');
       for (final MapEntry(key: table, value: rows) in _tables.entries) {
@@ -85,8 +88,8 @@ class FakeDatabase {
   void _record(Map op) {
     final sql = op['sql'] as String;
     statements.add(sql);
-    if (sql.startsWith('UPDATE')) updatedValues.add(List.of(op['arguments'] as List));
-    if (sql.startsWith('INSERT')) insertedValues.add(List.of(op['arguments'] as List));
+    if (sql.startsWith('UPDATE')) updatedValues.add(List.of(op['arguments'] as List? ?? const []));
+    if (sql.startsWith('INSERT')) insertedValues.add(List.of(op['arguments'] as List? ?? const []));
   }
 }
 

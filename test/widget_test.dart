@@ -17,7 +17,7 @@ void main() {
     await tester.pumpWidget(const MyApp());
     await tester.pump(const Duration(seconds: 1));
     expect(find.text('RideLog'), findsOneWidget);
-    expect(find.text('Welcome to Bike Tracker'), findsOneWidget);
+    expect(find.text('Welcome to RideLog'), findsOneWidget);
   });
 
   testWidgets('Analytics opens with no entries', (tester) async {

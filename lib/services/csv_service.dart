@@ -2,6 +2,8 @@ import 'package:intl/intl.dart';
 import '../models/odometer_entry.dart';
 import '../models/fuel_entry.dart';
 import '../models/maintenance_entry.dart';
+import '../utils/entry_date.dart';
+import '../utils/odometer_input.dart';
 
 /// Section markers. These double as the anchors the importer looks for, so an
 /// exported file round-trips back into the app.
@@ -22,6 +24,9 @@ final RegExp _dayFirstDate = RegExp(r'^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})
 final RegExp _isoDate = RegExp(r'^(\d{4})-(\d{1,2})-(\d{1,2})$');
 // Files exported before entries carried seconds have HH:mm only
 final RegExp _time = RegExp(r'^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([AaPp])[Mm])?$');
+
+/// More than any amount, rate or quantity the forms accept.
+const double _maxAmount = 9999999.99;
 
 /// Everything parsed out of a backup file, plus any rows that could not be read.
 class CsvImportData {
@@ -117,7 +122,7 @@ String buildCsv({
 
   buffer.writeln();
   buffer.writeln(kFuelSection);
-  buffer.writeln('Date,Time,Odometer (km),Liters,Rate,Amount,Note,Created');
+  buffer.writeln('Date,Time,Odometer (km),Liters,Rate,Amount,Note,Created,Full tank');
   final fuelSorted = List<FuelEntry>.from(fuel)
     ..sort((a, b) => a.date.compareTo(b.date));
   for (final e in fuelSorted) {
@@ -130,6 +135,7 @@ String buildCsv({
       e.totalCost,
       _escape(e.note),
       _createdFormat.format(e.createdAt),
+      e.fullTank ? 'Yes' : 'No',
     ].join(','));
   }
 
@@ -212,13 +218,18 @@ CsvImportData parseCsv(String content) {
     final lineNo = i + 1;
     try {
       final date = _parseDateTime(fields, hasTimeColumn);
+      if (date.year < 2000 || date.year > kLastReturnDate.year) {
+        throw FormatException('impossible date "${fields[0]}"');
+      }
       // Skip past the date (and time, when present) to the value columns
       final v = fields.sublist(hasTimeColumn ? 2 : 1);
 
       if (section == kOdometerSection) {
+        final reading = _requireDouble(_at(v, 0), 'reading', max: kMaxOdometer);
+        if (reading == 0) throw const FormatException('impossible reading "0"');
         odometer.add(OdometerEntry(
           date: date,
-          reading: _requireDouble(_at(v, 0), 'reading'),
+          reading: reading,
           note: _nullIfBlank(_at(v, 1)),
           // Absent from older files, as are the ones below
           createdAt: _optionalDateTime(_at(v, 2)),
@@ -226,12 +237,13 @@ CsvImportData parseCsv(String content) {
       } else if (section == kFuelSection) {
         fuel.add(FuelEntry(
           date: date,
-          odometerReading: _requireDouble(_at(v, 0), 'odometer'),
+          odometerReading: _requireDouble(_at(v, 0), 'odometer', max: kMaxOdometer),
           liters: _requireDouble(_at(v, 1), 'liters'),
           pricePerLiter: _requireDouble(_at(v, 2), 'rate'),
           totalCost: _requireDouble(_at(v, 3), 'amount'),
           note: _nullIfBlank(_at(v, 4)),
           createdAt: _optionalDateTime(_at(v, 5)),
+          fullTank: _at(v, 6)?.trim().toLowerCase() == 'yes',
         ));
       } else if (section == kMaintenanceSection) {
         final category = (_at(v, 0) ?? '').trim();
@@ -239,11 +251,11 @@ CsvImportData parseCsv(String content) {
           date: date,
           category: category.isEmpty ? MaintenanceCategory.other : category,
           cost: _requireDouble(_at(v, 1), 'cost'),
-          odometerReading: _optionalDouble(_at(v, 2)),
+          odometerReading: _optionalDouble(_at(v, 2), 'odometer', max: kMaxOdometer),
           note: _nullIfBlank(_at(v, 3)),
           // Absent from files exported before reminders were backed up
-          reminderDays: _optionalDouble(_at(v, 4))?.round(),
-          reminderKm: _optionalDouble(_at(v, 5)),
+          reminderDays: _optionalDouble(_at(v, 4), 'reminder')?.round(),
+          reminderKm: _optionalDouble(_at(v, 5), 'reminder'),
           createdAt: _optionalDateTime(_at(v, 6)),
         ));
       }
@@ -315,16 +327,17 @@ DateTime? _optionalDateTime(String? raw) {
   }
 }
 
-double _requireDouble(String? raw, String field) {
-  final value = double.tryParse((raw ?? '').trim());
-  if (value == null) throw FormatException('invalid $field "${raw ?? ''}"');
-  return value;
-}
+double _requireDouble(String? raw, String field, {double max = _maxAmount}) =>
+    _optionalDouble(raw, field, max: max) ?? (throw FormatException('invalid $field "${raw ?? ''}"'));
 
-double? _optionalDouble(String? raw) {
-  final text = (raw ?? '').trim();
-  if (text.isEmpty) return null;
-  return double.tryParse(text);
+/// Null if blank or not a number. A number no entry can have is refused, as it
+/// would throw off every total.
+double? _optionalDouble(String? raw, String field, {double max = _maxAmount}) {
+  final value = double.tryParse((raw ?? '').trim());
+  if (value != null && !(value >= 0 && value <= max)) {
+    throw FormatException('impossible $field "$raw"');
+  }
+  return value;
 }
 
 String? _nullIfBlank(String? raw) {

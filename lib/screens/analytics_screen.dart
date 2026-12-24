@@ -8,6 +8,8 @@ import '../providers/bike_provider.dart';
 import '../providers/entry_settings.dart';
 import '../models/fuel_entry.dart';
 import '../utils/app_colors.dart';
+import '../utils/entry_date.dart';
+import '../utils/mileage.dart';
 import '../utils/odometer_input.dart';
 import '../widgets/tile_card.dart';
 import '../widgets/scroll_animated.dart';
@@ -22,6 +24,8 @@ class AnalyticsScreen extends StatefulWidget {
 }
 
 class _AnalyticsScreenState extends State<AnalyticsScreen> {
+  static const _shownKey = 'analytics_shown';
+
   int _selectedTab = 0; // 0 = Distance, 1 = Fuel, 2 = Expenses
   int _periodType = 1; // 0 = Week, 1 = Month
   late DateTime _currentPeriodStart;
@@ -60,6 +64,26 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   void initState() {
     super.initState();
     _setCurrentPeriod();
+    final shown = PageStorage.maybeOf(context)?.readState(context, identifier: _shownKey);
+    if (shown case (int tab, int type, DateTime? start)) {
+      _selectedTab = tab;
+      _periodType = type;
+      _setCurrentPeriod();
+      if (start != null) _currentPeriodStart = start;
+    }
+    _triggerChartAnimation();
+  }
+
+  /// Redraws after another tab or period is chosen, and keeps the choice for
+  /// after a visit to another page. The current week or month is not
+  /// remembered, so that one follows the calendar.
+  void _showChoice() {
+    final chosen = _currentPeriodStart;
+    _setCurrentPeriod();
+    final isCurrent = chosen == _currentPeriodStart;
+    _currentPeriodStart = chosen;
+    PageStorage.maybeOf(context)?.writeState(
+        context, (_selectedTab, _periodType, isCurrent ? null : chosen), identifier: _shownKey);
     _triggerChartAnimation();
   }
 
@@ -107,7 +131,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         _currentPeriodStart = DateTime(_currentPeriodStart.year, _currentPeriodStart.month - 1, 1);
       }
     });
-    _triggerChartAnimation();
+    _showChoice();
   }
 
   void _nextPeriod() {
@@ -116,7 +140,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         : DateTime(_currentPeriodStart.year, _currentPeriodStart.month + 1, 1);
     if (context.read<EntrySettings>().canViewPeriod(next, lastEntry: context.read<BikeProvider>().lastEntryDate)) {
       setState(() => _currentPeriodStart = next);
-      _triggerChartAnimation();
+      _showChoice();
     }
   }
 
@@ -217,9 +241,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 onPressed: _previousPeriod,
                 color: AppColors.of(context).textSecondary,
               ),
-              Text(
-                _periodLabel,
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: AppColors.of(context).textPrimary),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    _periodLabel,
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: AppColors.of(context).textPrimary),
+                  ),
+                ),
               ),
               IconButton(
                 icon: const Icon(Icons.chevron_right),
@@ -242,7 +271,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             _periodType = index;
             _setCurrentPeriod();
           });
-          _triggerChartAnimation();
+          _showChoice();
         },
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 8),
@@ -289,7 +318,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     final isSelected = _selectedTab == index;
     return Expanded(
       child: GestureDetector(
-        onTap: () { setState(() => _selectedTab = index); _triggerChartAnimation(); },
+        onTap: () { setState(() => _selectedTab = index); _showChoice(); },
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 10),
           decoration: BoxDecoration(
@@ -431,13 +460,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
   Widget _buildMileageChart(BikeProvider provider) {
     final mileage = provider.getMileageForRange(_currentPeriodStart, _periodEnd);
-    final distance = provider.getDistanceForRange(_currentPeriodStart, _periodEnd);
-    final liters = provider.getLitersForRange(_currentPeriodStart, _periodEnd);
-    final overallMileage = provider.averageMileage;
+    final overallMileage = provider.overallMileage;
 
-    if (liters <= 0 || distance <= 0) {
+    if (mileage == null) {
       return Center(
-        child: Text('No fuel data for this period.\nAdd fuel entries to see mileage.',
+        child: Text('No mileage for this period yet.\nIt is measured from one fill-up to the next.',
             textAlign: TextAlign.center, style: TextStyle(color: AppColors.of(context).textTertiary)),
       );
     }
@@ -455,8 +482,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             AnimatedNumber(
-              key: ValueKey('big_mileage_$mileage'),
-              value: mileage!,
+              key: ValueKey('big_mileage_${mileage.kmPerLiter}'),
+              value: mileage.kmPerLiter,
               style: TextStyle(fontSize: 38, fontWeight: FontWeight.bold, color: AppColors.of(context).ink(const Color(0xFFFF6D00))),
             ),
             Padding(
@@ -466,7 +493,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           ],
         ),
         Text(
-          '${distance.toStringAsFixed(1)} km ÷ ${liters.toStringAsFixed(2)} L',
+          mileage.explanation,
+          textAlign: TextAlign.center,
           style: TextStyle(fontSize: 10, color: AppColors.of(context).textHint),
         ),
         const SizedBox(height: 10),
@@ -475,12 +503,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            _animMileageStat('Distance', distance, ' km', const Color(0xFF1B5E20)),
+            _animMileageStat('Distance', mileage.km, ' km', const Color(0xFF1B5E20)),
             Container(width: 1, height: 24, color: AppColors.of(context).border, margin: const EdgeInsets.symmetric(horizontal: 12)),
-            _animMileageStat('Fuel', liters, ' L', const Color(0xFF0288D1), decimals: 2),
+            _animMileageStat('Fuel', mileage.liters, ' L', const Color(0xFF0288D1), decimals: 2),
             if (overallMileage != null) ...[
               Container(width: 1, height: 24, color: AppColors.of(context).border, margin: const EdgeInsets.symmetric(horizontal: 12)),
-              _animMileageStat('Overall', overallMileage, ' km/l', const Color(0xFF2196F3)),
+              _animMileageStat('Overall', overallMileage.kmPerLiter, ' km/l', const Color(0xFF2196F3)),
             ],
           ],
         ),
@@ -488,7 +516,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         if (overallMileage != null) ...[
           const SizedBox(height: 8),
           Text(
-            'Overall: ${provider.totalDistance.toStringAsFixed(1)} km ÷ ${provider.totalLiters.toStringAsFixed(2)} L',
+            'Overall: ${overallMileage.explanation}',
+            textAlign: TextAlign.center,
             style: TextStyle(fontSize: 10, fontWeight: FontWeight.w500, color: AppColors.of(context).textTertiary),
           ),
         ],
@@ -615,6 +644,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     final fillUps = provider.getFuelCountForRange(_currentPeriodStart, _periodEnd);
 
     final periodMileage = provider.getMileageForRange(_currentPeriodStart, _periodEnd);
+    final overallMileage = provider.overallMileage;
     final distance = provider.getDistanceForRange(_currentPeriodStart, _periodEnd);
 
     return _buildCard('Fuel Summary', [
@@ -625,7 +655,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       _buildDivider(),
       _animSummaryRow(
         '${_periodType == 0 ? "Week" : "Month"} Mileage',
-        periodMileage ?? 0,
+        periodMileage?.kmPerLiter,
         ' km/l',
         const Color(0xFFFF6D00),
       ),
@@ -633,18 +663,17 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         Padding(
           padding: const EdgeInsets.only(top: 2),
           child: Text(
-            '${distance.toStringAsFixed(1)} km ÷ ${liters.toStringAsFixed(2)} L',
+            periodMileage.explanation,
             style: TextStyle(fontSize: 11, color: AppColors.of(context).textHint),
           ),
         ),
       _buildDivider(),
-      // Overall mileage: total distance all time / total liters all time
-      _animSummaryRow('Overall Mileage', provider.averageMileage ?? 0, ' km/l', const Color(0xFF2196F3)),
-      if (provider.averageMileage != null)
+      _animSummaryRow('Overall Mileage', overallMileage?.kmPerLiter, ' km/l', const Color(0xFF2196F3)),
+      if (overallMileage != null)
         Padding(
           padding: const EdgeInsets.only(top: 2),
           child: Text(
-            '${provider.totalDistance.toStringAsFixed(1)} km ÷ ${provider.totalLiters.toStringAsFixed(2)} L',
+            overallMileage.explanation,
             style: TextStyle(fontSize: 11, color: AppColors.of(context).textHint),
           ),
         ),
@@ -655,7 +684,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           const SizedBox(width: 6),
           Expanded(
             child: Text(
-              'Mileage is accurate only if all fuel fill-ups are logged',
+              kMileageNote,
               style: TextStyle(fontSize: 11, color: AppColors.of(context).textHint, fontStyle: FontStyle.italic),
             ),
           ),
@@ -677,7 +706,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       _buildDivider(),
       _animSummaryRow('Total', total, '', const Color(0xFFD32F2F), prefix: '₹', decimals: 0),
       if (distance > 0)
-        _animSummaryRow('Cost / km', costPerKm, '', const Color(0xFFE65100), prefix: '₹', decimals: 2),
+        _animSummaryRow('Total cost per km', costPerKm, '', const Color(0xFFE65100), prefix: '₹', decimals: 2),
     ]);
   }
 
@@ -711,7 +740,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     }
     if (_selectedTab == 1) {
       return _buildCard('Efficiency Insight', [
-        _animSummaryRow('Cost per Km', provider.costPerKm ?? 0, '', const Color(0xFFE65100), prefix: '₹', decimals: 2),
+        _animSummaryRow('Fuel cost per km', provider.costPerKm, '', const Color(0xFFE65100), prefix: '₹', decimals: 2),
         _animSummaryRow('Total Fuel (all time)', provider.totalFuelSpent, '', const Color(0xFFD32F2F), prefix: '₹', decimals: 0),
         _animSummaryRow('Total Litres (all time)', provider.totalLiters, ' L', const Color(0xFF00897B)),
       ]);
@@ -753,21 +782,23 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(label, style: TextStyle(fontSize: 14, color: AppColors.of(context).textSecondary)),
+        Flexible(child: Text(label, style: TextStyle(fontSize: 14, color: AppColors.of(context).textSecondary))),
+        const SizedBox(width: 12),
         Text(value, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: color)),
       ],
     );
   }
 
-  Widget _animSummaryRow(String label, double value, String suffix, Color color, {String prefix = '', int decimals = 1}) {
+  /// A [value] of null means there is not enough data for one.
+  Widget _animSummaryRow(String label, double? value, String suffix, Color color, {String prefix = '', int decimals = 1}) {
     color = AppColors.of(context).ink(color);
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(label, style: TextStyle(fontSize: 14, color: AppColors.of(context).textSecondary)),
+        Flexible(child: Text(label, style: TextStyle(fontSize: 14, color: AppColors.of(context).textSecondary))),
         const SizedBox(width: 12),
         Flexible(
-          child: AnimatedNumber(
+          child: value == null ? Text('--', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: color)) : AnimatedNumber(
             key: ValueKey('${_selectedTab}_${_periodType}_${label}_$value'),
             value: value,
             prefix: prefix,
@@ -854,8 +885,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           Expanded(
             child: Text(
               '${reminder.category} due — ${[
-                '${days}d ago',
-                if (km != null) '${km.toStringAsFixed(0)} km',
+                'last done ${daysAgoText(days)}',
+                if (km != null) '${km.toStringAsFixed(0)} km since then',
               ].join(' • ')}',
               style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.of(context).reminderText),
             ),
@@ -927,7 +958,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                     AnimatedNumber(
                       key: ValueKey('streak_cur_$currentStreak'),
                       value: currentStreak.toDouble(),
-                      suffix: ' days',
+                      suffix: currentStreak == 1 ? ' day' : ' days',
                       decimals: 0,
                       style: TextStyle(
                         fontSize: 15,
@@ -952,7 +983,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                     AnimatedNumber(
                       key: ValueKey('streak_long_$longestStreak'),
                       value: longestStreak.toDouble(),
-                      suffix: ' days',
+                      suffix: longestStreak == 1 ? ' day' : ' days',
                       decimals: 0,
                       style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.of(context).ink(const Color(0xFFFFA000))),
                     ),

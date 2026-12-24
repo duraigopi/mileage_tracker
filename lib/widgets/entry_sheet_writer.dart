@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'undo_delete.dart';
+
 /// Saves or deletes from an entry form, closing the form only once that has
 /// actually worked. If it fails the form stays open with everything typed.
 mixin EntrySheetWriter<T extends StatefulWidget> on State<T> {
@@ -10,6 +12,7 @@ mixin EntrySheetWriter<T extends StatefulWidget> on State<T> {
     required String failureMessage,
     required void Function(String message) onError,
     String? successMessage,
+    Future<void> Function()? undo,
   }) async {
     if (_writing) return; // a second tap must not save twice
     _writing = true;
@@ -26,6 +29,7 @@ mixin EntrySheetWriter<T extends StatefulWidget> on State<T> {
 
     if (mounted) Navigator.pop(context);
     if (successMessage == null) return;
+    if (undo != null) return offerUndo(messenger, successMessage, undo);
     messenger.showSnackBar(
       SnackBar(
         content: Text(successMessage),

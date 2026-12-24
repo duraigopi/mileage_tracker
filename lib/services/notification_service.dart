@@ -6,9 +6,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'service_reminder_tracker.dart';
 
 /// Thin wrapper around `flutter_local_notifications` for the one notification
-/// this app sends: a service-due reminder, shown reactively when the app is
-/// opened (or its data reloaded) while a reminder is overdue — there is no
-/// background-scheduled alarm, so it only fires while the app is running.
+/// this app sends: a service-due reminder, shown when the app is opened while a
+/// service is due. Nothing is scheduled in the background.
 class NotificationService {
   static final NotificationService _instance = NotificationService._internal();
   factory NotificationService() => _instance;

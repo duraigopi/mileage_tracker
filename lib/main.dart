@@ -209,6 +209,7 @@ class _MainShellState extends State<MainShell> {
           _toggleHistorySearch();
           return;
         }
+        if (_currentIndex != 0) return _switchToTab(0);
         final shouldExit = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -237,7 +238,7 @@ class _MainShellState extends State<MainShell> {
               ),
               const SizedBox(width: 10),
             ],
-            Text(['RideLog', 'Analytics', 'History'][_currentIndex]),
+            Flexible(child: Text(['RideLog', 'Analytics', 'History'][_currentIndex], overflow: TextOverflow.ellipsis)),
           ],
         ),
         actions: [
@@ -256,7 +257,7 @@ class _MainShellState extends State<MainShell> {
             IconButton(
               icon: Icon(_historySearchActive ? Icons.close : Icons.search),
               onPressed: _toggleHistorySearch,
-              tooltip: _historySearchActive ? 'Close search' : 'Search notes',
+              tooltip: _historySearchActive ? 'Close search' : 'Search',
             ),
         ],
       ),
@@ -319,7 +320,9 @@ class _MainShellState extends State<MainShell> {
           color: Theme.of(context).cardColor,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
         ),
-        child: Column(
+        // Scrolls when large text makes it taller than a sheet may be
+        child: SingleChildScrollView(
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Container(
@@ -362,6 +365,7 @@ class _MainShellState extends State<MainShell> {
             const SizedBox(height: 16),
           ],
         ),
+        ),
       ),
     );
   }
@@ -388,8 +392,12 @@ class _MainShellState extends State<MainShell> {
               child: Icon(icon, color: color, size: 32),
             ),
             const SizedBox(height: 12),
-            Text(label, textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Theme.of(context).textTheme.bodyMedium?.color, height: 1.3)),
+            // Shrinks rather than breaking "Maintenance" in two
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(label, textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Theme.of(context).textTheme.bodyMedium?.color, height: 1.3)),
+            ),
           ],
         ),
       ),

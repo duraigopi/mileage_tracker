@@ -245,6 +245,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
       if (!mounted) return;
       final choice = await _askImportMode(data);
       if (choice == null) return; // cancelled
+      if (choice.replace && !await _confirmReplace(provider)) return;
 
       final result = await provider.importData(data, replaceExisting: choice.replace);
       final parts = <String>['${result.added} entries imported'];
@@ -260,6 +261,33 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     } catch (e) {
       _showMessage('Import failed: $e', isError: true);
     }
+  }
+
+  /// Asks once more before every entry in the app is deleted.
+  Future<bool> _confirmReplace(BikeProvider provider) async {
+    final count = provider.allEntriesSorted.length;
+    if (count == 0) return true;
+    if (!mounted) return false;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Replace Everything?'),
+        content: Text(
+          'This deletes the ${count == 1 ? '1 entry' : '$count entries'} now in the app and puts the backup in their place. '
+          'It cannot be undone, so export first if you may need them.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: TextButton.styleFrom(foregroundColor: AppColors.of(ctx).ink(Colors.red)),
+            child: const Text('Delete and replace'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
   }
 
   /// Asks whether to replace everything or merge, and whether to restore the

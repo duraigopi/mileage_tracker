@@ -571,7 +571,7 @@ void main() {
       db.seed(odometer: [odo(yesterday, 100)]);
       db.failQueries = true;
       await launch(t);
-      expect(find.text('Welcome to Bike Tracker'), findsNothing);
+      expect(find.text('Welcome to RideLog'), findsNothing);
       db.failQueries = false;
       await t.tap(find.text('Try again'));
       await settle(t);
@@ -618,7 +618,7 @@ void main() {
       ]);
       await launch(t);
       await goTo(t, 'History');
-      await t.tap(find.byTooltip('Search notes'));
+      await t.tap(find.byTooltip('Search'));
       await settle(t);
       await t.enterText(find.byType(TextField), 'temple');
       await settle(t);
@@ -728,7 +728,7 @@ void main() {
     expect(find.textContaining('Back on'), findsOneWidget);
   });
 
-  for (final scale in [1.0, 1.3]) {
+  for (final scale in [1.0, 1.3, 1.5, 2.0]) {
     testWidgets('nothing overflows on a narrow phone at ${scale}x text', (t) async {
       db.seed(
         odometer: [
@@ -756,12 +756,21 @@ void main() {
         await settle(t);
       }
 
+      // Large text pushes things below the fold, where they are not built yet
+      Future<void> scrollToAndTap(String text) async {
+        await t.scrollUntilVisible(find.text(text), 200, scrollable: find.byType(Scrollable).first);
+        await Scrollable.ensureVisible(t.element(find.text(text).first), alignment: 0.5);
+        await settle(t);
+        expect(find.text(text).first.hitTestable(), findsOneWidget);
+        await t.tap(find.text(text).first);
+        await settle(t);
+      }
+
       // An overflow is reported as an exception, which fails the test
       await scrollThrough();
       await goTo(t, 'Analytics');
       for (final tab in ['Distance', 'Fuel', 'Expenses']) {
-        await t.tap(find.text(tab).first);
-        await settle(t);
+        await scrollToAndTap(tab);
         await scrollThrough();
       }
       await goTo(t, 'History');
@@ -770,11 +779,9 @@ void main() {
       await t.tap(find.byTooltip('Settings'));
       await settle(t);
       await scrollThrough();
-      await t.tap(find.text('Entries & Notes'));
-      await settle(t);
+      await scrollToAndTap('Entries & Notes');
       await scrollThrough();
-      await t.tap(find.text('Add a note'));
-      await settle(t);
+      await scrollToAndTap('Add a note');
       await scrollThrough();
       await t.pageBack();
       await settle(t);

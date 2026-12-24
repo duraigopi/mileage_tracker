@@ -23,7 +23,7 @@ class DatabaseService {
 
     return await openDatabase(
       path,
-      version: 4,
+      version: 5,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE odometer_entries (
@@ -42,7 +42,7 @@ class DatabaseService {
             liters REAL NOT NULL,
             price_per_liter REAL NOT NULL,
             total_cost REAL NOT NULL,
-            full_tank INTEGER NOT NULL DEFAULT 1,
+            full_tank INTEGER NOT NULL DEFAULT 0,
             note TEXT,
             created_at TEXT NOT NULL
           )
@@ -79,6 +79,10 @@ class DatabaseService {
           await db.execute('ALTER TABLE maintenance_entries ADD COLUMN reminder_days INTEGER');
           await db.execute('ALTER TABLE maintenance_entries ADD COLUMN reminder_km REAL');
         }
+        if (oldVersion < 5) {
+          // Was always 1, although nothing in the app ever asked
+          await db.execute('UPDATE fuel_entries SET full_tank = 0');
+        }
       },
     );
   }
@@ -93,42 +97,6 @@ class DatabaseService {
   Future<List<OdometerEntry>> getOdometerEntries() async {
     final db = await database;
     final maps = await db.query('odometer_entries', orderBy: 'date DESC, reading DESC');
-    return maps.map((m) => OdometerEntry.fromMap(m)).toList();
-  }
-
-  Future<OdometerEntry?> getLatestOdometerEntry() async {
-    final db = await database;
-    final maps = await db.query(
-      'odometer_entries',
-      orderBy: 'reading DESC',
-      limit: 1,
-    );
-    if (maps.isEmpty) return null;
-    return OdometerEntry.fromMap(maps.first);
-  }
-
-  Future<OdometerEntry?> getFirstOdometerEntry() async {
-    final db = await database;
-    final maps = await db.query(
-      'odometer_entries',
-      orderBy: 'reading ASC',
-      limit: 1,
-    );
-    if (maps.isEmpty) return null;
-    return OdometerEntry.fromMap(maps.first);
-  }
-
-  Future<List<OdometerEntry>> getOdometerEntriesForDateRange(
-    DateTime start,
-    DateTime end,
-  ) async {
-    final db = await database;
-    final maps = await db.query(
-      'odometer_entries',
-      where: 'date >= ? AND date <= ?',
-      whereArgs: [start.toIso8601String(), end.toIso8601String()],
-      orderBy: 'date ASC, reading ASC',
-    );
     return maps.map((m) => OdometerEntry.fromMap(m)).toList();
   }
 
@@ -160,19 +128,6 @@ class DatabaseService {
     return maps.map((m) => FuelEntry.fromMap(m)).toList();
   }
 
-  Future<FuelEntry?> getPreviousFuelEntry(double currentOdometer) async {
-    final db = await database;
-    final maps = await db.query(
-      'fuel_entries',
-      where: 'odometer_reading < ?',
-      whereArgs: [currentOdometer],
-      orderBy: 'odometer_reading DESC',
-      limit: 1,
-    );
-    if (maps.isEmpty) return null;
-    return FuelEntry.fromMap(maps.first);
-  }
-
   Future<int> updateFuelEntry(FuelEntry entry) async {
     final db = await database;
     return await db.update(
@@ -186,20 +141,6 @@ class DatabaseService {
   Future<int> deleteFuelEntry(int id) async {
     final db = await database;
     return await db.delete('fuel_entries', where: 'id = ?', whereArgs: [id]);
-  }
-
-  Future<List<FuelEntry>> getFuelEntriesForDateRange(
-    DateTime start,
-    DateTime end,
-  ) async {
-    final db = await database;
-    final maps = await db.query(
-      'fuel_entries',
-      where: 'date >= ? AND date <= ?',
-      whereArgs: [start.toIso8601String(), end.toIso8601String()],
-      orderBy: 'date ASC',
-    );
-    return maps.map((m) => FuelEntry.fromMap(m)).toList();
   }
 
   // --- Maintenance CRUD ---

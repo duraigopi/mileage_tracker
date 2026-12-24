@@ -10,6 +10,7 @@ import '../utils/entry_date.dart';
 import '../utils/odometer_input.dart';
 import 'entry_sheet_writer.dart';
 import 'advance_entry_notice.dart';
+import 'undo_delete.dart';
 
 class AddFuelSheet extends StatefulWidget {
   final FuelEntry? entry;
@@ -30,6 +31,7 @@ class _AddFuelSheetState extends State<AddFuelSheet> with EntrySheetWriter {
   String? _errorText;
   TextEditingController? _autocompleteController;
   bool _timeEdited = false;
+  late bool _fullTank = widget.entry?.fullTank ?? false;
 
   /// Odometer value last filled in automatically; still being in the field
   /// means the user has not typed their own.
@@ -126,7 +128,7 @@ class _AddFuelSheetState extends State<AddFuelSheet> with EntrySheetWriter {
             const SizedBox(height: 8),
             if (!_isEditing && lastReading > 0)
               Text(
-                'Last odometer: ${NumberFormat('#,##0.0').format(lastReading)} km',
+                'Last odometer: ${NumberFormat('#,##0.0#').format(lastReading)} km',
                 style: TextStyle(fontSize: 13, color: AppColors.of(context).textTertiary),
               ),
             const SizedBox(height: 24),
@@ -247,6 +249,21 @@ class _AddFuelSheetState extends State<AddFuelSheet> with EntrySheetWriter {
               ),
             ),
             const SizedBox(height: 14),
+
+            Material(
+              type: MaterialType.transparency,
+              child: SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Full tank', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                subtitle: Text(
+                  'Turn on if you filled it to the top, for accurate mileage',
+                  style: TextStyle(fontSize: 12, color: AppColors.of(context).textTertiary),
+                ),
+                value: _fullTank,
+                onChanged: (v) => setState(() => _fullTank = v),
+              ),
+            ),
+            const SizedBox(height: 8),
 
             // Note with suggestions
             _buildNoteField(provider),
@@ -492,7 +509,7 @@ class _AddFuelSheetState extends State<AddFuelSheet> with EntrySheetWriter {
   String? get _odometerHelper {
     final reading = _odometer;
     if (reading == null || reading == double.tryParse(_odometerController.text)) return null;
-    return 'Full reading: ${NumberFormat('#,##0.0').format(reading)} km';
+    return 'Full reading: ${NumberFormat('#,##0.0#').format(reading)} km';
   }
 
   /// Prefills the reading as of the entry's own date, so an advance entry
@@ -500,7 +517,7 @@ class _AddFuelSheetState extends State<AddFuelSheet> with EntrySheetWriter {
   void _fillOdometer() {
     if (_isEditing || _odometerController.text != _autoOdometer) return;
     final reading = context.read<BikeProvider>().odometerAsOf(_entryDateTime);
-    _autoOdometer = reading > 0 ? reading.toStringAsFixed(1) : '';
+    _autoOdometer = reading > 0 ? decimalText(reading, atLeast: 1) : '';
     _odometerController.text = _autoOdometer;
   }
 
@@ -549,7 +566,9 @@ class _AddFuelSheetState extends State<AddFuelSheet> with EntrySheetWriter {
     final provider = context.read<BikeProvider>();
     await writeAndClose(
       () => provider.deleteFuelEntry(widget.entry!.id!),
-      failureMessage: "Couldn't delete this entry. Please try again.",
+      failureMessage: kDeleteFailed,
+      successMessage: 'Fuel entry deleted',
+      undo: () => provider.addFuelEntry(widget.entry!),
       onError: (message) => setState(() => _errorText = message),
     );
   }
@@ -591,6 +610,7 @@ class _AddFuelSheetState extends State<AddFuelSheet> with EntrySheetWriter {
       liters: liters,
       pricePerLiter: rate,
       totalCost: amount,
+      fullTank: _fullTank,
       note: _noteController.text.isNotEmpty ? _noteController.text : null,
       createdAt: _isEditing ? widget.entry!.createdAt : null,
     );

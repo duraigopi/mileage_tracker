@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:local_auth/error_codes.dart' as auth_error;
 import 'package:local_auth/local_auth.dart';
 import 'package:local_auth_android/local_auth_android.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -27,6 +28,9 @@ class _AppLockState extends State<AppLock> with WidgetsBindingObserver {
   bool _ready = false;
   bool _locked = false;
   bool _authenticating = false;
+
+  /// Why unlocking is not possible, when it is not just a cancelled prompt.
+  String? _problem;
 
   /// Set when the app goes to the background. The unlock prompt itself also
   /// causes a resume when it closes; prompting on that one would bring a
@@ -79,6 +83,7 @@ class _AppLockState extends State<AppLock> with WidgetsBindingObserver {
   Future<void> _authenticate() async {
     if (_authenticating) return;
     _authenticating = true;
+    if (_problem != null) setState(() => _problem = null);
     try {
       final authenticated = await _auth.authenticate(
         localizedReason: ' ',
@@ -99,11 +104,28 @@ class _AppLockState extends State<AppLock> with WidgetsBindingObserver {
         ],
       );
       if (authenticated && mounted) setState(() => _locked = false);
-    } catch (_) {
-      // Auth failed or cancelled — stay locked
+    } catch (e) {
+      final problem = await _describe(e);
+      if (mounted) setState(() => _problem = problem);
     } finally {
       _authenticating = false;
     }
+  }
+
+  Future<String?> _describe(Object error) async {
+    final code = error is PlatformException ? error.code : null;
+    if (code == auth_error.lockedOut || code == auth_error.permanentlyLockedOut) {
+      return 'Too many attempts. Wait a moment, or unlock your phone with its PIN, then try again.';
+    }
+    try {
+      if (!await _auth.isDeviceSupported()) {
+        return 'This phone has no screen lock, so RideLog cannot check that it is you. '
+            "Set a PIN, pattern or fingerprint in the phone's settings, then come back.";
+      }
+    } catch (e) {
+      debugPrint('Could not check the screen lock: $e');
+    }
+    return null;
   }
 
   @override
@@ -148,6 +170,15 @@ class _AppLockState extends State<AppLock> with WidgetsBindingObserver {
               ),
             ),
           ),
+          if (_problem case final problem?)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(32, 0, 32, 24),
+              child: Text(
+                problem,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white, fontSize: 14, height: 1.4),
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.only(bottom: 60),
             child: IconButton(

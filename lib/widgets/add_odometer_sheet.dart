@@ -12,6 +12,7 @@ import '../utils/odometer_input.dart';
 import '../utils/ride_distance.dart';
 import 'entry_sheet_writer.dart';
 import 'advance_entry_notice.dart';
+import 'undo_delete.dart';
 
 class AddOdometerSheet extends StatefulWidget {
   final OdometerEntry? entry;
@@ -51,8 +52,7 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> with EntrySheetWrit
     super.initState();
     if (_isEditing) {
       // Show only last 3+decimal digits for editing
-      final lastDigits = widget.entry!.reading % 1000;
-      _readingController.text = lastDigits.toStringAsFixed(1);
+      _readingController.text = lastDigitsText(widget.entry!.reading);
       _noteController.text = widget.entry!.note ?? '';
       _selectedDate = widget.entry!.date;
       _selectedTime = TimeOfDay.fromDateTime(widget.entry!.date);
@@ -87,7 +87,7 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> with EntrySheetWrit
     final skip = provider.hasOdometerEntryOn(_selectedDate) ||
         isAdvanceEntryDate(_selectedDate) &&
             provider.odometerEntries.any((e) => isAdvanceEntryDate(e.date));
-    _autoReading = skip || baseline <= 0 ? '' : (baseline % 1000).toStringAsFixed(1);
+    _autoReading = skip || baseline <= 0 ? '' : lastDigitsText(baseline);
     _readingController.text = _autoReading;
   }
 
@@ -250,7 +250,7 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> with EntrySheetWrit
             const SizedBox(height: 8),
             if (!_isEditing && lastReading > 0)
               Text(
-                'Last reading: ${NumberFormat('#,##0.0').format(lastReading)} km',
+                'Last reading: ${NumberFormat('#,##0.0#').format(lastReading)} km',
                 style: TextStyle(fontSize: 13, color: AppColors.of(context).textTertiary),
               ),
             const SizedBox(height: 24),
@@ -282,11 +282,13 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> with EntrySheetWrit
             // Odometer input with auto-prefix
             Row(
               children: [
-                Text(
-                  lastReading > 0 || _isEditing
-                      ? 'Enter last 4 digits (with decimal)'
-                      : 'Enter the full reading on your meter',
-                  style: TextStyle(fontSize: 13, color: AppColors.of(context).textTertiary),
+                Flexible(
+                  child: Text(
+                    lastReading > 0 || _isEditing
+                        ? 'Enter last 4 digits (with decimal)'
+                        : 'Enter the full reading on your meter',
+                    style: TextStyle(fontSize: 13, color: AppColors.of(context).textTertiary),
+                  ),
                 ),
                 const SizedBox(width: 4),
                 GestureDetector(
@@ -406,7 +408,7 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> with EntrySheetWrit
                     Text('Full reading: ', style: TextStyle(fontSize: 13, color: AppColors.of(context).textSecondary)),
                     Flexible(
                       child: Text(
-                        '${NumberFormat('#,##0.0').format(fullReading)} km',
+                        '${NumberFormat('#,##0.0#').format(fullReading)} km',
                         style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppColors.of(context).ink(const Color(0xFF388E3C))),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -422,7 +424,7 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> with EntrySheetWrit
             if (dayStart != null) ...[
               const SizedBox(height: 12),
               Text(
-                "Also adds the day's start: ${NumberFormat('#,##0.0').format(dayStart.reading)} km "
+                "Also adds the day's start: ${NumberFormat('#,##0.0#').format(dayStart.reading)} km "
                 'at ${DateFormat('h:mm a').format(dayStart.date)}',
                 style: TextStyle(fontSize: 12, color: AppColors.of(context).textTertiary),
               ),
@@ -680,7 +682,9 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> with EntrySheetWrit
     final provider = context.read<BikeProvider>();
     await writeAndClose(
       () => provider.deleteOdometerEntry(widget.entry!.id!),
-      failureMessage: "Couldn't delete this entry. Please try again.",
+      failureMessage: kDeleteFailed,
+      successMessage: 'Odometer reading deleted',
+      undo: () => provider.addOdometerEntry(widget.entry!),
       onError: (message) => setState(() => _errorText = message),
     );
   }
@@ -729,7 +733,7 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> with EntrySheetWrit
 
     final baseline = _baselineReading(provider);
     if (!_isEditing && fullReading < baseline) {
-      setState(() => _errorText = 'Reading ${fullReading.toStringAsFixed(1)} must be > current (${baseline.toStringAsFixed(1)} km)');
+      setState(() => _errorText = 'Reading ${decimalText(fullReading, atLeast: 1)} must be > current (${decimalText(baseline, atLeast: 1)} km)');
       return;
     }
 
@@ -759,8 +763,8 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> with EntrySheetWrit
       final proceed = await _confirmUnusual(
         title: 'Higher than a later entry',
         message: 'The entry dated ${DateFormat('MMM dd').format(later.date)} already reads '
-            '${later.reading.toStringAsFixed(1)} km.\n\n'
-            'Saving ${fullReading.toStringAsFixed(1)} km here leaves that later entry below '
+            '${decimalText(later.reading, atLeast: 1)} km.\n\n'
+            'Saving ${decimalText(fullReading, atLeast: 1)} km here leaves that later entry below '
             'this one. If it was recorded in advance, edit it afterwards so the '
             'readings stay in order.',
       );
@@ -768,23 +772,23 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> with EntrySheetWrit
     } else if (positionChanged && baseline > 0 && fullReading - baseline > _unlikelyJumpKm) {
       final proceed = await _confirmUnusual(
         title: 'Is this reading right?',
-        message: '${fullReading.toStringAsFixed(1)} km is '
-            '${(fullReading - baseline).toStringAsFixed(1)} km more than the reading '
-            'before it (${baseline.toStringAsFixed(1)} km).',
+        message: '${decimalText(fullReading, atLeast: 1)} km is '
+            '${decimalText((fullReading - baseline), atLeast: 1)} km more than the reading '
+            'before it (${decimalText(baseline, atLeast: 1)} km).',
       );
       if (!proceed || !mounted) return;
     }
     if (_isEditing && positionChanged && fullReading < baseline) {
       final proceed = await _confirmUnusual(
         title: 'Lower than an earlier entry',
-        message: 'An earlier entry already reads ${baseline.toStringAsFixed(1)} km, '
-            'so ${fullReading.toStringAsFixed(1)} km would be out of order.',
+        message: 'An earlier entry already reads ${decimalText(baseline, atLeast: 1)} km, '
+            'so ${decimalText(fullReading, atLeast: 1)} km would be out of order.',
       );
       if (!proceed || !mounted) return;
     }
 
     if (!_isEditing && provider.isDuplicateReadingForDate(fullReading, _selectedDate)) {
-      setState(() => _errorText = 'Reading ${fullReading.toStringAsFixed(1)} already exists for this day');
+      setState(() => _errorText = 'Reading ${decimalText(fullReading, atLeast: 1)} already exists for this day');
       return;
     }
 
@@ -820,7 +824,7 @@ class _AddOdometerSheetState extends State<AddOdometerSheet> with EntrySheetWrit
       failureMessage: "Couldn't save. Check that the phone has free space, then try again.",
       onError: (message) => setState(() => _errorText = message),
       successMessage: [
-        _isEditing ? 'Reading updated' : 'Reading saved: ${fullReading.toStringAsFixed(1)} km',
+        _isEditing ? 'Reading updated' : 'Reading saved: ${decimalText(fullReading, atLeast: 1)} km',
         if (start != null) "day's start added",
         if (advance != null) 'entry added for ${formatAdvanceDate(advance.date)}',
         if (advanceCopies.isNotEmpty)

@@ -25,6 +25,21 @@ class NumberLimit extends TextInputFormatter {
 /// Limit for every odometer field, matching [kMaxOdometer].
 final TextInputFormatter odometerLimit = NumberLimit(6, impliedDecimal: true);
 
+/// [value] with up to two decimals, but no fewer than [atLeast].
+String decimalText(double value, {int atLeast = 0}) {
+  final text = value.toStringAsFixed(2);
+  if (!text.contains('.')) return text; // from 1e21 on: "1e+21"
+  var end = text.length;
+  while (end > text.length - 2 + atLeast && text[end - 1] == '0') {
+    end--;
+  }
+  return text.substring(0, text[end - 1] == '.' ? end - 1 : end);
+}
+
+/// The part of [reading] below a thousand, as typed in the odometer form.
+String lastDigitsText(double reading) =>
+    decimalText((reading * 100).roundToDouble() % 100000 / 100, atLeast: 1);
+
 /// Typed text as "last digits" (below 1000, e.g. 430.5), or null when it is
 /// blank or a full reading. Four digits without a decimal point include the
 /// meter's decimal digit: "4305" means 430.5.

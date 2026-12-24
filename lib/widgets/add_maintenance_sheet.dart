@@ -10,6 +10,7 @@ import '../utils/entry_date.dart';
 import '../utils/odometer_input.dart';
 import 'entry_sheet_writer.dart';
 import 'advance_entry_notice.dart';
+import 'undo_delete.dart';
 
 class AddMaintenanceSheet extends StatefulWidget {
   final MaintenanceEntry? entry;
@@ -63,7 +64,10 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> with EntryShe
       _odometerController.text = widget.entry!.odometerReading?.toString() ?? '';
       _noteController.text = widget.entry!.note ?? '';
       _reminderDaysController.text = widget.entry!.reminderDays?.toString() ?? '';
-      _reminderKmController.text = widget.entry!.reminderKm?.toStringAsFixed(0) ?? '';
+      _reminderKmController.text = switch (widget.entry!.reminderKm) {
+        final km? => decimalText(km),
+        null => '',
+      };
       _selectedDate = widget.entry!.date;
       _selectedTime = TimeOfDay.fromDateTime(widget.entry!.date);
       _selectedCategory = widget.entry!.category;
@@ -532,7 +536,7 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> with EntryShe
   String? get _odometerHelper {
     final reading = _odometer;
     if (reading == null || reading == double.tryParse(_odometerController.text)) return null;
-    return 'Full reading: ${NumberFormat('#,##0.0').format(reading)} km';
+    return 'Full reading: ${NumberFormat('#,##0.0#').format(reading)} km';
   }
 
   /// Prefills the reading as of the entry's own date, so an advance entry
@@ -540,7 +544,7 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> with EntryShe
   void _fillOdometer() {
     if (_isEditing || _odometerController.text != _autoOdometer) return;
     final reading = context.read<BikeProvider>().odometerAsOf(_entryDateTime);
-    _autoOdometer = reading > 0 ? reading.toStringAsFixed(1) : '';
+    _autoOdometer = reading > 0 ? decimalText(reading, atLeast: 1) : '';
     _odometerController.text = _autoOdometer;
   }
 
@@ -589,7 +593,9 @@ class _AddMaintenanceSheetState extends State<AddMaintenanceSheet> with EntryShe
     final provider = context.read<BikeProvider>();
     await writeAndClose(
       () => provider.deleteMaintenanceEntry(widget.entry!.id!),
-      failureMessage: "Couldn't delete this entry. Please try again.",
+      failureMessage: kDeleteFailed,
+      successMessage: 'Maintenance entry deleted',
+      undo: () => provider.addMaintenanceEntry(widget.entry!),
       onError: (message) => setState(() => _errorText = message),
     );
   }

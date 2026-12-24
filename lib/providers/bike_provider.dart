@@ -9,6 +9,7 @@ import '../services/database_service.dart';
 import '../services/notification_service.dart';
 import '../services/service_reminder_tracker.dart';
 import '../utils/entry_date.dart';
+import '../utils/mileage.dart';
 import '../utils/note_suggestion.dart';
 import '../utils/ride_distance.dart';
 import '../utils/ride_streak.dart';
@@ -226,28 +227,17 @@ class BikeProvider extends ChangeNotifier {
   double _getDistanceForPeriod(DateTime start, DateTime end) =>
       distanceInPeriod(_odometerEntries, start, _endBound(end));
 
-  // --- Fuel Efficiency (total km / total liters for period) ---
+  // --- Fuel Efficiency ---
 
-  /// Mileage for current month: total km / total liters
-  double? get currentMonthMileage {
+  Mileage? get currentMonthMileage {
     final now = DateTime.now();
-    final monthStart = DateTime(now.year, now.month, 1);
-    return getMileageForRange(monthStart, now);
+    return getMileageForRange(DateTime(now.year, now.month, 1), now);
   }
 
-  /// Mileage for a date range: total km / total liters
-  double? getMileageForRange(DateTime start, DateTime end) {
-    final distance = getDistanceForRange(start, end);
-    final liters = getLitersForRange(start, end);
-    if (liters <= 0 || distance <= 0) return null;
-    return distance / liters;
-  }
+  Mileage? getMileageForRange(DateTime start, DateTime end) =>
+      mileageOf(_fuelEntries, start: start, endExclusive: _endBound(end));
 
-  /// Overall mileage: total km / total liters (all time)
-  double? get averageMileage {
-    if (totalLiters <= 0 || totalDistance <= 0) return null;
-    return totalDistance / totalLiters;
-  }
+  Mileage? get overallMileage => mileageOf(_fuelEntries);
 
   double get totalFuelSpent {
     return _fuelEntries.fold<double>(0, (s, e) => s + e.totalCost);
@@ -305,14 +295,6 @@ class BikeProvider extends ChangeNotifier {
     return result;
   }
 
-  // --- Daily distances for chart ---
-
-  Map<DateTime, double> getDailyDistances({int days = 7}) {
-    final today = todayStart();
-    return getDailyDistancesForRange(
-        today.subtract(Duration(days: days - 1)), today);
-  }
-
   // --- Advanced Analytics ---
 
   /// Best riding day (max distance) in a range
@@ -359,19 +341,6 @@ class BikeProvider extends ChangeNotifier {
       date = nextDate;
     }
     return longest;
-  }
-
-  /// Ride frequency by day of week (0=Mon, 6=Sun) → count
-  Map<int, int> get rideFrequencyByWeekday {
-    final freq = <int, int>{};
-    final daily = getDailyDistances(days: 90);
-    for (final entry in daily.entries) {
-      if (entry.value > 0) {
-        final weekday = entry.key.weekday; // 1=Mon, 7=Sun
-        freq[weekday] = (freq[weekday] ?? 0) + 1;
-      }
-    }
-    return freq;
   }
 
   /// Average fuel price over time
@@ -530,8 +499,6 @@ class BikeProvider extends ChangeNotifier {
     await loadData();
   }
 
-  // --- Maintenance Reminders ---
-
   /// Check if an odometer reading already exists for the same day
   bool isDuplicateReadingForDate(double reading, DateTime date) {
     final dayStart = DateTime(date.year, date.month, date.day);
@@ -591,7 +558,7 @@ class BikeProvider extends ChangeNotifier {
         'Total Distance': '${totalDistance.toStringAsFixed(1)} km',
         'Total Fuel Spent': '₹${totalFuelSpent.toStringAsFixed(2)}',
         'Total Fuel': '${totalLiters.toStringAsFixed(2)} L',
-        'Overall Mileage': '${averageMileage?.toStringAsFixed(1) ?? 'N/A'} km/l',
+        'Overall Mileage': '${overallMileage?.kmPerLiter.toStringAsFixed(1) ?? 'N/A'} km/l',
         'Total Maintenance': '₹${totalMaintenanceCost.toStringAsFixed(2)}',
         'Total Expenses': '₹${totalExpenses.toStringAsFixed(2)}',
       },

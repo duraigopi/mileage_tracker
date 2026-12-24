@@ -17,6 +17,13 @@ DateTime todayStart() {
 int calendarDaysBetween(DateTime from, DateTime to) =>
     DateTime.utc(to.year, to.month, to.day).difference(DateTime.utc(from.year, from.month, from.day)).inDays;
 
+/// "today", "yesterday" or "5 days ago".
+String daysAgoText(int days) => switch (days) {
+      <= 0 => 'today',
+      1 => 'yesterday',
+      _ => '$days days ago',
+    };
+
 /// Latest date an entry can be dated: tomorrow, so a reading can be recorded
 /// in advance. Weekdays in [daysOff] (1 = Monday) are skipped over, so with
 /// the weekend off, Friday and Saturday reach to Monday.
